@@ -165,6 +165,7 @@ async function main() {
     if (!currentDoc) {
         currentDoc = store.createSession(modelName, opts.systemPrompt);
     }
+    const crossSessionPrompts = await store.getRecentUserPrompts(100);
 
     const isHeadless = opts.once !== null || !process.stdin.isTTY || !process.stdout.isTTY;
     if (isHeadless) {
@@ -196,7 +197,20 @@ async function main() {
             return buildStaticFromDoc(currentDoc, backend);
         },
         getInitialPromptHistory() {
-            return currentDoc.messages.filter((m) => m.role === "user").map((m) => m.text).reverse();
+            const currentPrompts = currentDoc.messages
+                .filter((m) => m.role === "user" && m.text)
+                .map((m) => m.text)
+                .reverse();
+            const merged = [];
+            const seen = new Set();
+            for (const p of [...currentPrompts, ...crossSessionPrompts]) {
+                if (!seen.has(p)) {
+                    seen.add(p);
+                    merged.push(p);
+                    if (merged.length >= 100) break;
+                }
+            }
+            return merged;
         },
         getLastAssistantText() {
             for (let i = currentDoc.messages.length - 1; i >= 0; i--) {

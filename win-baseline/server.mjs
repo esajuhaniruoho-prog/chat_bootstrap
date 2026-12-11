@@ -5,7 +5,7 @@ import { spawn } from "child_process";
 import { fileURLToPath } from "url";
 import { getLlama, LlamaChatSession, LlamaLogLevel } from "node-llama-cpp";
 import { ChatStore } from "./lib/chat-store.mjs";
-import { exportSessionMarkdown, formatSessionMarkdown } from "./lib/qol.mjs";
+import { SYSTEM_PRESETS, exportSessionMarkdown, formatSessionMarkdown } from "./lib/qol.mjs";
 import {
     buildPromptOptions,
     createModelPool,
@@ -78,7 +78,7 @@ async function main() {
     let modelName = path.basename(modelPath);
     let displayName = modelName.replace(/\.gguf$/i, "");
     const store = new ChatStore(opts.chatsDir);
-    const promptOpts = buildPromptOptions(opts);
+    let promptOpts = buildPromptOptions(opts);
 
     const [indexHtml, markedJs, latexMathJs, llama] = await Promise.all([
         fs.readFile(INDEX_HTML_PATH, "utf8"),
@@ -156,13 +156,21 @@ async function main() {
             }
 
             if (req.method === "GET" && url.pathname === "/api/info") {
-                const availableModels = await listModelsBySize(opts.modelsDir);
+                const [availableModels, promptHistory] = await Promise.all([
+                    listModelsBySize(opts.modelsDir),
+                    store.getRecentUserPrompts(80)
+                ]);
                 sendJson(res, 200, {
                     model: modelName,
                     displayName,
                     backend,
+                    temperature: promptOpts.temperature,
+                    systemPrompt: opts.systemPrompt,
+                    systemPresets: SYSTEM_PRESETS,
+                    contextUsed: primary?.sequence?.nextTokenIndex || 0,
                     contextSize: primary?.sequence?.contextSize || opts.contextSize,
                     activeSessionId: currentDoc.id,
+                    promptHistory,
                     availableModels: availableModels.map((m) => ({
                         name: m.name,
                         displayName: m.displayName,
@@ -264,8 +272,54 @@ async function main() {
                     model: modelName,
                     displayName,
                     backend,
+                    contextUsed: primary?.sequence?.nextTokenIndex || 0,
                     contextSize: primary?.sequence?.contextSize || opts.contextSize,
                     activeSessionId: currentDoc.id
+                });
+                return;
+            }
+
+            if (req.method === "POST" && url.pathname === "/api/temp") {
+                if (busy) {
+                    sendJson(res, 409, { error: "Generation in progress" });
+                    return;
+                }
+                const body = await readJsonBody(req);
+                const val = Number(body.temperature);
+                if (Number.isNaN(val) || val < 0 || val > 2) {
+                    sendJson(res, 400, { error: "Temperature must be between 0 and 2" });
+                    return;
+                }
+                opts.temperature = val;
+                promptOpts = buildPromptOptions(opts);
+                sendJson(res, 200, { temperature: promptOpts.temperature });
+                return;
+            }
+
+            if (req.method === "POST" && url.pathname === "/api/system") {
+                if (busy) {
+                    sendJson(res, 409, { error: "Generation in progress" });
+                    return;
+                }
+                const body = await readJsonBody(req);
+                const nextSystem = typeof body.systemPrompt === "string" ? body.systemPrompt.trim() : "";
+                if (!nextSystem) {
+                    sendJson(res, 400, { error: "systemPrompt is required" });
+                    return;
+                }
+                opts.systemPrompt = nextSystem;
+                primary.sequence.eraseContextTokenRanges([{ start: 0, end: primary.sequence.nextTokenIndex }]);
+                session.dispose({ disposeSequence: false });
+                session = new LlamaChatSession({
+                    contextSequence: primary.sequence,
+                    systemPrompt: opts.systemPrompt
+                });
+                currentDoc = store.createSession(modelName, opts.systemPrompt);
+                sendJson(res, 200, {
+                    systemPrompt: opts.systemPrompt,
+                    activeSessionId: currentDoc.id,
+                    contextUsed: 0,
+                    contextSize: primary?.sequence?.contextSize || opts.contextSize
                 });
                 return;
             }
@@ -487,6 +541,8 @@ async function main() {
                 activeAbort = abortController;
                 busy = true;
                 let assistantText = "";
+                let tokenCount = 0;
+                const startMs = Date.now();
 
                 req.on("close", () => {
                     if (!res.writableEnded) abortController.abort();
@@ -501,6 +557,7 @@ async function main() {
                         stopOnAbortSignal: true,
                         onTextChunk(chunk) {
                             assistantText += chunk;
+                            tokenCount += 1;
                             if (!res.writableEnded) {
                                 res.write(`data: ${JSON.stringify({ token: chunk })}\n\n`);
                             }
@@ -509,6 +566,8 @@ async function main() {
                 } catch (err) {
                     chatErr = err;
                 } finally {
+                    const elapsedSec = Number(Math.max(0.05, (Date.now() - startMs) / 1000).toFixed(2));
+                    const tokPerSec = tokenCount > 0 ? Number((tokenCount / elapsedSec).toFixed(1)) : 0;
                     const now = new Date().toISOString();
                     currentDoc.messages.push({ role: "user", text: promptText, timestamp: now });
                     currentDoc.messages.push({
@@ -525,7 +584,15 @@ async function main() {
                         if (chatErr && chatErr?.name !== "AbortError") {
                             res.write(`data: ${JSON.stringify({ error: chatErr?.message || "Generation failed" })}\n\n`);
                         } else {
-                            res.write(`data: ${JSON.stringify({ done: true, sessionId: currentDoc.id })}\n\n`);
+                            res.write(`data: ${JSON.stringify({
+                                done: true,
+                                sessionId: currentDoc.id,
+                                tokens: tokenCount,
+                                tokPerSec,
+                                elapsedSec,
+                                contextUsed: primary?.sequence?.nextTokenIndex || 0,
+                                contextSize: primary?.sequence?.contextSize || opts.contextSize
+                            })}\n\n`);
                         }
                         res.end();
                     }

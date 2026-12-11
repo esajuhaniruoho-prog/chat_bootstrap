@@ -101,4 +101,32 @@ export class ChatStore {
         if (sessions.length === 0) return null;
         return this.loadSession(sessions[0].id);
     }
+
+    async getRecentUserPrompts(limit = 100) {
+        const sessions = await this.listSessions();
+        const prompts = [];
+        const seen = new Set();
+
+        for (const summary of sessions.slice(0, 20)) {
+            if (prompts.length >= limit) break;
+            try {
+                const doc = await this.loadSession(summary.id);
+                const userMsgs = (doc.messages || [])
+                    .filter((m) => m.role === "user" && typeof m.text === "string" && m.text.trim())
+                    .reverse();
+                for (const m of userMsgs) {
+                    const clean = m.text.trim();
+                    if (!seen.has(clean)) {
+                        seen.add(clean);
+                        prompts.push(clean);
+                        if (prompts.length >= limit) break;
+                    }
+                }
+            } catch {
+                // Skip unreadable session files
+            }
+        }
+
+        return prompts;
+    }
 }

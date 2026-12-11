@@ -219,6 +219,13 @@
       max-width: 100%;
     }
 
+    .msg-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
     .msg-role {
       font-size: 12px;
       font-weight: 600;
@@ -226,6 +233,19 @@
       text-transform: uppercase;
       letter-spacing: 0.04em;
     }
+
+    .footer-meta {
+      margin-top: 6px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      font-size: 12px;
+      color: var(--muted);
+      flex-wrap: wrap;
+    }
+
+    .msg.user .msg-head { justify-content: flex-end; }
 
     .msg.user { align-items: flex-end; }
 
@@ -514,6 +534,14 @@
             <span class="badge" id="backendBadge">...</span>
           </div>
           <div class="controls-wrap">
+            <select class="model-select" id="systemSelect" aria-label="System preset" title="System prompt preset"></select>
+            <select class="model-select" id="tempSelect" aria-label="Temperature" title="Sampling temperature">
+              <option value="0">t=0.0</option>
+              <option value="0.2">t=0.2</option>
+              <option value="0.6" selected>t=0.6</option>
+              <option value="0.9">t=0.9</option>
+              <option value="1.2">t=1.2</option>
+            </select>
             <button class="btn" id="compareToggleBtn" type="button">Compare: Off</button>
             <button class="btn" id="streamModeBtn" type="button" style="display:none">Streams: Simultaneous</button>
             <button class="btn" id="exportBtn" type="button" title="Save & download Markdown">Export .md</button>
@@ -539,7 +567,10 @@
             <button class="btn btn-danger" id="stopBtn" type="button" style="display:none">Stop</button>
             <button class="btn btn-primary" id="sendBtn" type="submit">Send</button>
           </form>
-          <div class="hint">Enter to send or queue · Shift+Enter for new line · Drag &amp; drop text files</div>
+          <div class="footer-meta">
+            <span id="statsBar">Ready</span>
+            <span>Enter to send/queue · ↑/↓ history · Shift+Enter newline · Drag &amp; drop text files</span>
+          </div>
         </footer>
       </div>
     </div>
@@ -588,6 +619,8 @@
     const emptyTitleEl = document.getElementById("emptyTitle");
     const modelNameEl = document.getElementById("modelName");
     const modelSelect = document.getElementById("modelSelect");
+    const systemSelect = document.getElementById("systemSelect");
+    const tempSelect = document.getElementById("tempSelect");
     const backendBadgeEl = document.getElementById("backendBadge");
     const compareToggleBtn = document.getElementById("compareToggleBtn");
     const streamModeBtn = document.getElementById("streamModeBtn");
@@ -595,6 +628,7 @@
     const compareBarEl = document.getElementById("compareBar");
     const attachBarEl = document.getElementById("attachBar");
     const queueBarEl = document.getElementById("queueBar");
+    const statsBarEl = document.getElementById("statsBar");
     const fileInput = document.getElementById("fileInput");
     const attachBtn = document.getElementById("attachBtn");
     const historyListEl = document.getElementById("historyList");
@@ -611,6 +645,14 @@
     let assistantLabel = "Assistant";
     let activeSessionId = null;
     let availableModels = [];
+    let systemPresets = [];
+    let activeSystemPrompt = "";
+    let activeTemperature = 0.6;
+    let activeContextUsed = 0;
+    let activeContextSize = 8192;
+    let lastTokPerSec = null;
+    let promptHistory = [];
+    let historyNavIdx = -1;
     let compareEnabled = false;
     let compareMode = "simultaneous";
     let compareLanesCfg = [];
@@ -883,6 +925,45 @@
       renderCompareBar();
     }
 
+    function renderStatsBar(liveText = "") {
+      if (liveText) {
+        statsBarEl.textContent = liveText;
+        return;
+      }
+      const parts = [
+        `${activeContextUsed}/${activeContextSize} ctx`,
+        `t=${activeTemperature}`
+      ];
+      if (lastTokPerSec) parts.push(`${lastTokPerSec} tok/s`);
+      statsBarEl.textContent = parts.join(" · ");
+    }
+
+    function renderSystemSelect() {
+      systemSelect.innerHTML = "";
+      let matched = false;
+      for (const p of systemPresets) {
+        const opt = document.createElement("option");
+        opt.value = p.prompt;
+        opt.textContent = `System: ${p.name}`;
+        if (p.prompt === activeSystemPrompt) {
+          opt.selected = true;
+          matched = true;
+        }
+        systemSelect.appendChild(opt);
+      }
+      if (!matched && activeSystemPrompt) {
+        const custom = document.createElement("option");
+        custom.value = activeSystemPrompt;
+        custom.textContent = "System: Custom";
+        custom.selected = true;
+        systemSelect.appendChild(custom);
+      }
+      const customAction = document.createElement("option");
+      customAction.value = "__custom__";
+      customAction.textContent = "Custom system prompt...";
+      systemSelect.appendChild(customAction);
+    }
+
     async function loadInfo() {
       try {
         const res = await fetch("/api/info");
@@ -891,6 +972,15 @@
         assistantLabel = info.displayName || info.model || "Assistant";
         activeSessionId = info.activeSessionId || null;
         availableModels = info.availableModels || [];
+        systemPresets = info.systemPresets || [];
+        activeSystemPrompt = info.systemPrompt || "";
+        activeTemperature = typeof info.temperature === "number" ? info.temperature : 0.6;
+        activeContextUsed = info.contextUsed || 0;
+        activeContextSize = info.contextSize || 8192;
+        if (Array.isArray(info.promptHistory)) promptHistory = info.promptHistory;
+        tempSelect.value = String(activeTemperature);
+        renderSystemSelect();
+        renderStatsBar();
         initDefaultCompareLanes();
         modelNameEl.textContent = info.model;
         backendBadgeEl.textContent = info.backend;
@@ -947,19 +1037,32 @@
       const wrap = document.createElement("div");
       wrap.className = `msg ${role}`;
 
+      const head = document.createElement("div");
+      head.className = "msg-head";
+
       const label = document.createElement("div");
       label.className = "msg-role";
       label.textContent = role === "user" ? "You" : assistantLabel;
+      head.appendChild(label);
 
       const bubble = document.createElement("div");
       bubble.className = role === "assistant" ? "bubble markdown" : "bubble";
+      bubble._rawText = initialText;
+      if (role === "assistant") {
+        const copyMsg = document.createElement("button");
+        copyMsg.type = "button";
+        copyMsg.className = "copy-btn msg-copy-btn";
+        copyMsg.textContent = "Copy";
+        head.appendChild(copyMsg);
+      }
+
       if (role === "user") {
         bubble.textContent = initialText;
       } else {
         renderMarkdown(bubble, initialText, false);
       }
 
-      wrap.appendChild(label);
+      wrap.appendChild(head);
       wrap.appendChild(bubble);
       messagesEl.appendChild(wrap);
       messagesEl.scrollTop = messagesEl.scrollHeight;
@@ -1004,6 +1107,7 @@
     }
 
     function renderMarkdown(el, text, streaming) {
+      el._rawText = text || "";
       el.innerHTML = marked.parse(formatMathMarkdown(text || "")) + (streaming ? '<span class="cursor"></span>' : "");
       scrollToBottomIfNear();
     }
@@ -1016,7 +1120,56 @@
       compareToggleBtn.disabled = active;
       streamModeBtn.disabled = active;
       modelSelect.disabled = active;
+      systemSelect.disabled = active;
+      tempSelect.disabled = active;
     }
+
+    tempSelect.addEventListener("change", async () => {
+      const nextTemp = Number(tempSelect.value);
+      if (isGenerating || Number.isNaN(nextTemp)) return;
+      try {
+        const res = await fetch("/api/temp", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ temperature: nextTemp })
+        });
+        const data = await res.json();
+        if (res.ok) activeTemperature = data.temperature;
+      } finally {
+        renderStatsBar();
+        promptInput.focus();
+      }
+    });
+
+    systemSelect.addEventListener("change", async () => {
+      if (isGenerating) return;
+      let chosen = systemSelect.value;
+      if (chosen === "__custom__") {
+        const entered = window.prompt("Enter custom system prompt:", activeSystemPrompt);
+        if (!entered || !entered.trim()) {
+          renderSystemSelect();
+          return;
+        }
+        chosen = entered.trim();
+      }
+      if (chosen === activeSystemPrompt) return;
+      const res = await fetch("/api/system", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ systemPrompt: chosen })
+      });
+      const data = await res.json();
+      if (res.ok) {
+        activeSystemPrompt = data.systemPrompt;
+        activeSessionId = data.activeSessionId;
+        activeContextUsed = data.contextUsed || 0;
+        clearMessagesToEmpty();
+        renderSystemSelect();
+        renderStatsBar();
+        await refreshHistory();
+      }
+      promptInput.focus();
+    });
 
     modelSelect.addEventListener("change", async () => {
       const chosen = modelSelect.value;
@@ -1033,6 +1186,8 @@
         if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
         activeModelName = data.model;
         assistantLabel = data.displayName || data.model;
+        activeContextUsed = data.contextUsed || 0;
+        activeContextSize = data.contextSize || activeContextSize;
         if (data.activeSessionId && data.activeSessionId !== activeSessionId) {
           activeSessionId = data.activeSessionId;
           clearMessagesToEmpty();
@@ -1041,6 +1196,7 @@
         backendBadgeEl.textContent = data.backend;
         emptyTitleEl.textContent = assistantLabel;
         document.title = `${data.model} · Local Chat`;
+        renderStatsBar();
         updateCompareButtons();
         await refreshHistory();
       } catch (err) {
@@ -1126,6 +1282,15 @@
     });
 
     messagesEl.addEventListener("click", async (e) => {
+      const msgBtn = e.target.closest(".msg-copy-btn");
+      if (msgBtn) {
+        const bubble = msgBtn.closest(".msg")?.querySelector(".bubble");
+        const raw = bubble?._rawText ?? bubble?.textContent ?? "";
+        await navigator.clipboard.writeText(raw);
+        msgBtn.textContent = "Copied";
+        setTimeout(() => { msgBtn.textContent = "Copy"; }, 1200);
+        return;
+      }
       const btn = e.target.closest(".copy-btn");
       if (!btn) return;
       const code = btn.closest(".code-block")?.querySelector("pre code")?.textContent || "";
@@ -1139,6 +1304,23 @@
       if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
         chatForm.requestSubmit();
+        return;
+      }
+      if (e.key === "ArrowUp" && !promptInput.value.includes("\n") && promptHistory.length > 0) {
+        e.preventDefault();
+        historyNavIdx = Math.min(promptHistory.length - 1, historyNavIdx + 1);
+        promptInput.value = promptHistory[historyNavIdx];
+        autoResize();
+      } else if (e.key === "ArrowDown" && !promptInput.value.includes("\n")) {
+        e.preventDefault();
+        if (historyNavIdx > 0) {
+          historyNavIdx -= 1;
+          promptInput.value = promptHistory[historyNavIdx];
+        } else {
+          historyNavIdx = -1;
+          promptInput.value = "";
+        }
+        autoResize();
       }
     });
 
@@ -1257,6 +1439,9 @@
       const assistantBubble = addMessage("assistant");
       renderMarkdown(assistantBubble, "", true);
       let fullText = "";
+      let liveTokens = 0;
+      const liveStart = Date.now();
+      renderStatsBar("Generating...");
 
       try {
         const res = await fetch("/api/chat", {
@@ -1272,7 +1457,14 @@
         await readSse(res, (payload) => {
           if (payload.token) {
             fullText += payload.token;
+            liveTokens += 1;
+            const sec = Math.max(0.05, (Date.now() - liveStart) / 1000);
+            renderStatsBar(`${liveTokens} tok · ${(liveTokens / sec).toFixed(1)} tok/s · ${sec.toFixed(1)}s`);
             renderMarkdown(assistantBubble, fullText, true);
+          } else if (payload.done) {
+            if (typeof payload.tokPerSec === "number") lastTokPerSec = payload.tokPerSec;
+            if (typeof payload.contextUsed === "number") activeContextUsed = payload.contextUsed;
+            if (typeof payload.contextSize === "number") activeContextSize = payload.contextSize;
           } else if (payload.error) {
             throw new Error(payload.error);
           }
@@ -1285,6 +1477,7 @@
         renderMarkdown(assistantBubble, fullText || "_(stopped)_", false);
         currentAbort = null;
         setGenerating(false);
+        renderStatsBar();
         await refreshHistory();
         if (!pausedQueue && queuedPrompts.length > 0) {
           const next = queuedPrompts.shift();
@@ -1305,9 +1498,13 @@
       if (!rawText && files.length === 0) return;
 
       promptInput.value = "";
+      historyNavIdx = -1;
       autoResize();
 
       const basePrompt = rawText || "Explain the attached file(s).";
+      if (rawText) {
+        promptHistory = [rawText, ...promptHistory.filter((p) => p !== rawText).slice(0, 79)];
+      }
       const fileTags = files.map((f) => `@${f.name}`).join(" ");
       const displayText = files.length > 0 ? `${basePrompt}  [${fileTags}]` : basePrompt;
       const fullPrompt = files.length > 0

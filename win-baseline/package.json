@@ -8,7 +8,9 @@
     "chat:cpu": "node chat.mjs --cpu",
     "chat:resume": "node chat.mjs --resume",
     "chat-ui": "node server.mjs --open",
-    "start": "node server.mjs"
+    "start": "node server.mjs",
+    "setup": "node setup.mjs",
+    "test": "node tests/run.mjs"
   },
   "dependencies": {
     "ink": "^8.0.0",
