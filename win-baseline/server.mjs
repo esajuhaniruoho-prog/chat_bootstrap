@@ -9,12 +9,17 @@ import { SYSTEM_PRESETS, exportSessionMarkdown, formatSessionMarkdown } from "./
 import {
     buildPromptOptions,
     createModelPool,
+    createRemoteChatSession,
+    discoverRemoteEndpoints,
     fitPromptToContext,
     formatCliHelp,
     listModelsBySize,
     parseCommonArgs,
+    parseRemoteTarget,
     resolveCompareTargets,
+    resolveEffectiveCompareMode,
     resolveModelPath,
+    resolveRemoteTargetModel,
     runCompareLanes
 } from "./lib/runtime.mjs";
 
@@ -74,51 +79,97 @@ async function main() {
         console.log(formatCliHelp("server"));
         return;
     }
-    let modelPath = await resolveModelPath(opts.modelPath, opts.modelsDir);
-    let modelName = path.basename(modelPath);
-    let displayName = modelName.replace(/\.gguf$/i, "");
     const store = new ChatStore(opts.chatsDir);
     let promptOpts = buildPromptOptions(opts);
 
-    const [indexHtml, markedJs, latexMathJs, llama] = await Promise.all([
+    const [indexHtml, markedJs, latexMathJs] = await Promise.all([
         fs.readFile(INDEX_HTML_PATH, "utf8"),
         fs.readFile(MARKED_ESM_PATH, "utf8"),
-        fs.readFile(LATEX_MATH_PATH, "utf8"),
-        getLlama({
-            ...(opts.cpu ? { gpu: false } : {}),
-            logLevel: LlamaLogLevel.error
-        })
+        fs.readFile(LATEX_MATH_PATH, "utf8")
     ]);
 
-    const backend = llama.gpu || "cpu";
-    const pool = createModelPool(llama, opts.contextSize);
-    let primary = await pool.ensureLoaded(modelPath);
-    let session = new LlamaChatSession({
-        contextSequence: primary.sequence,
-        systemPrompt: opts.systemPrompt
-    });
+    let llama = null;
+    let pool = null;
+    let gpuBackendName = "cpu";
+    const ensureLocalPool = async () => {
+        if (pool) return { llama, pool, backend: gpuBackendName };
+        llama = await getLlama({
+            ...(opts.cpu ? { gpu: false } : {}),
+            logLevel: LlamaLogLevel.error
+        });
+        gpuBackendName = llama.gpu || "cpu";
+        pool = createModelPool(llama, opts.contextSize);
+        return { llama, pool, backend: gpuBackendName };
+    };
 
-    let currentDoc = store.createSession(modelName, opts.systemPrompt);
-    let activeAbort = null;
-    let busy = false;
+    let modelPath = null;
+    let modelName = "";
+    let displayName = "";
+    let backend = "cpu";
+    let primary = null;
+    let activeRemote = null;
+    let session = null;
 
     const switchLoadedModel = async (found, systemPrompt = opts.systemPrompt) => {
-        const loaded = await pool.ensureLoaded(found.path);
+        const local = await ensureLocalPool();
+        const loaded = await local.pool.ensureLoaded(found.path);
         modelPath = found.path;
         modelName = found.name;
         displayName = found.displayName;
+        backend = local.backend;
         primary = loaded;
+        activeRemote = null;
         loaded.sequence.eraseContextTokenRanges([{ start: 0, end: loaded.sequence.nextTokenIndex }]);
-        session.dispose({ disposeSequence: false });
+        if (session) session.dispose({ disposeSequence: false });
         session = new LlamaChatSession({
             contextSequence: loaded.sequence,
             systemPrompt
         });
     };
 
+    const switchRemoteModel = async (spec, systemPrompt = opts.systemPrompt) => {
+        const parsed = parseRemoteTarget(spec, opts.apiKey);
+        const resolved = await resolveRemoteTargetModel(parsed);
+        if (session) session.dispose({ disposeSequence: false });
+        modelPath = null;
+        modelName = resolved.name;
+        displayName = resolved.displayName;
+        backend = "remote";
+        primary = null;
+        activeRemote = resolved;
+        session = createRemoteChatSession({ target: resolved, systemPrompt });
+    };
+
+    if (opts.remote) {
+        await switchRemoteModel(opts.remote);
+    } else if (opts.modelPath) {
+        await switchLoadedModel({ path: opts.modelPath, name: path.basename(opts.modelPath), displayName: path.basename(opts.modelPath).replace(/\.gguf$/i, "") });
+    } else {
+        const localModels = await listModelsBySize(opts.modelsDir);
+        if (localModels.length > 0) {
+            const newestPath = await resolveModelPath(null, opts.modelsDir);
+            const newestName = path.basename(newestPath);
+            await switchLoadedModel({ path: newestPath, name: newestName, displayName: newestName.replace(/\.gguf$/i, "") });
+        } else {
+            const discovered = await discoverRemoteEndpoints();
+            if (discovered.length > 0) {
+                await switchRemoteModel(discovered[0]);
+            } else {
+                throw new Error(`No .gguf files found in ${opts.modelsDir} and no local OpenAI server detected. Run: npm run setup   or pass --remote <url|model>.`);
+            }
+        }
+    }
+
+    let currentDoc = store.createSession(activeRemote ? activeRemote.model : modelName, opts.systemPrompt);
+    if (activeRemote) currentDoc.remoteUrl = activeRemote.baseUrl;
+    let activeAbort = null;
+    let busy = false;
+
     const activateSession = async (id) => {
         const loaded = await store.loadSession(id);
-        if (loaded.model && loaded.model !== modelName) {
+        if (loaded.remoteUrl) {
+            await switchRemoteModel({ url: loaded.remoteUrl, model: loaded.model, apiKey: opts.apiKey }, loaded.systemPrompt || opts.systemPrompt);
+        } else if (loaded.model && loaded.model !== modelName) {
             const available = await listModelsBySize(opts.modelsDir);
             const match = available.find((m) => m.name === loaded.model || m.displayName === loaded.model);
             if (match) {
@@ -156,10 +207,35 @@ async function main() {
             }
 
             if (req.method === "GET" && url.pathname === "/api/info") {
-                const [availableModels, promptHistory] = await Promise.all([
+                const [availableLocal, availableRemote, promptHistory] = await Promise.all([
                     listModelsBySize(opts.modelsDir),
+                    discoverRemoteEndpoints(),
                     store.getRecentUserPrompts(80)
                 ]);
+                const allModels = [
+                    ...availableLocal.map((m) => ({
+                        kind: "local",
+                        name: m.name,
+                        displayName: m.displayName,
+                        sizeBytes: m.sizeBytes
+                    })),
+                    ...availableRemote.map((r) => ({
+                        kind: "remote",
+                        name: r.name,
+                        displayName: r.displayName,
+                        url: r.baseUrl,
+                        model: r.model
+                    }))
+                ];
+                if (activeRemote && !allModels.some((m) => m.name === activeRemote.name)) {
+                    allModels.push({
+                        kind: "remote",
+                        name: activeRemote.name,
+                        displayName: activeRemote.displayName,
+                        url: activeRemote.baseUrl,
+                        model: activeRemote.model
+                    });
+                }
                 sendJson(res, 200, {
                     model: modelName,
                     displayName,
@@ -171,11 +247,7 @@ async function main() {
                     contextSize: primary?.sequence?.contextSize || opts.contextSize,
                     activeSessionId: currentDoc.id,
                     promptHistory,
-                    availableModels: availableModels.map((m) => ({
-                        name: m.name,
-                        displayName: m.displayName,
-                        sizeBytes: m.sizeBytes
-                    }))
+                    availableModels: allModels
                 });
                 return;
             }
@@ -249,6 +321,28 @@ async function main() {
                 }
                 const body = await readJsonBody(req);
                 const requested = typeof body.model === "string" ? body.model.trim() : "";
+                if (body.url || /^remote:/i.test(requested)) {
+                    const spec = body.url
+                        ? { url: body.url, model: requested || "default", apiKey: body.apiKey || opts.apiKey }
+                        : requested.slice(7);
+                    await switchRemoteModel(spec);
+                    if (currentDoc.messages.length === 0) {
+                        currentDoc.model = activeRemote.model;
+                        currentDoc.remoteUrl = activeRemote.baseUrl;
+                    } else {
+                        currentDoc = store.createSession(activeRemote.model, opts.systemPrompt);
+                        currentDoc.remoteUrl = activeRemote.baseUrl;
+                    }
+                    sendJson(res, 200, {
+                        model: modelName,
+                        displayName,
+                        backend,
+                        contextUsed: 0,
+                        contextSize: opts.contextSize,
+                        activeSessionId: currentDoc.id
+                    });
+                    return;
+                }
                 if (!requested) {
                     sendJson(res, 400, { error: "Model name is required" });
                     return;
@@ -265,6 +359,7 @@ async function main() {
                 await switchLoadedModel(found);
                 if (currentDoc.messages.length === 0) {
                     currentDoc.model = modelName;
+                    delete currentDoc.remoteUrl;
                 } else {
                     currentDoc = store.createSession(modelName, opts.systemPrompt);
                 }
@@ -308,13 +403,18 @@ async function main() {
                     return;
                 }
                 opts.systemPrompt = nextSystem;
-                primary.sequence.eraseContextTokenRanges([{ start: 0, end: primary.sequence.nextTokenIndex }]);
-                session.dispose({ disposeSequence: false });
-                session = new LlamaChatSession({
-                    contextSequence: primary.sequence,
-                    systemPrompt: opts.systemPrompt
-                });
-                currentDoc = store.createSession(modelName, opts.systemPrompt);
+                if (activeRemote) {
+                    await switchRemoteModel(activeRemote, opts.systemPrompt);
+                } else {
+                    primary.sequence.eraseContextTokenRanges([{ start: 0, end: primary.sequence.nextTokenIndex }]);
+                    session.dispose({ disposeSequence: false });
+                    session = new LlamaChatSession({
+                        contextSequence: primary.sequence,
+                        systemPrompt: opts.systemPrompt
+                    });
+                }
+                currentDoc = store.createSession(activeRemote ? activeRemote.model : modelName, opts.systemPrompt);
+                if (activeRemote) currentDoc.remoteUrl = activeRemote.baseUrl;
                 sendJson(res, 200, {
                     systemPrompt: opts.systemPrompt,
                     activeSessionId: currentDoc.id,
@@ -450,6 +550,7 @@ async function main() {
 
                 const available = await listModelsBySize(opts.modelsDir);
                 const targets = resolveCompareTargets(requestedTargets || requestedModels, available);
+                const effectiveMode = resolveEffectiveCompareMode(mode, targets);
                 if (targets.length < 2) {
                     sendJson(res, 400, { error: "At least 2 compare targets (local GGUFs or remote endpoints) are required." });
                     return;
@@ -477,13 +578,14 @@ async function main() {
 
                 let compareErr = null;
                 try {
+                    const { pool: comparePool } = targets.some((t) => t.kind !== "remote") ? await ensureLocalPool() : { pool: null };
                     const results = await runCompareLanes({
-                        pool,
+                        pool: comparePool,
                         targets,
                         promptText,
                         systemPrompt: opts.systemPrompt,
                         promptOpts,
-                        mode,
+                        mode: effectiveMode,
                         signal: abortController.signal,
                         onLaneEvent(laneIdx, evt) {
                             const { fullText: _ignored, ...clean } = evt;
@@ -493,7 +595,7 @@ async function main() {
 
                     const now = new Date().toISOString();
                     currentDoc.messages.push({ role: "user", text: promptText, timestamp: now });
-                    currentDoc.messages.push({ role: "compare", results, mode, timestamp: now });
+                    currentDoc.messages.push({ role: "compare", results, mode: effectiveMode, timestamp: now });
                     await store.saveSession(currentDoc);
                 } catch (err) {
                     compareErr = err;
@@ -503,7 +605,7 @@ async function main() {
                     if (compareErr) {
                         writeSse({ error: compareErr?.message || "Compare failed" });
                     } else {
-                        writeSse({ allDone: true, mode, sessionId: currentDoc.id });
+                        writeSse({ allDone: true, mode: effectiveMode, sessionId: currentDoc.id });
                     }
                     if (!res.writableEnded) res.end();
                 }
@@ -549,7 +651,7 @@ async function main() {
                 });
 
                 let chatErr = null;
-                const fitted = fitPromptToContext(promptText, primary, promptOpts);
+                const fitted = primary ? fitPromptToContext(promptText, primary, promptOpts) : { prompt: promptText };
                 try {
                     await session.prompt(fitted.prompt, {
                         ...promptOpts,
@@ -620,8 +722,8 @@ async function main() {
     const shutdown = async () => {
         if (activeAbort) activeAbort.abort();
         server.close();
-        await pool.disposeAll();
-        await llama.dispose();
+        if (pool) await pool.disposeAll();
+        if (llama) await llama.dispose();
         process.exit(0);
     };
 

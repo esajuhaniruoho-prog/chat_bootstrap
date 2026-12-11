@@ -1,6 +1,7 @@
 import assert from "assert/strict";
-import { spawnSync } from "child_process";
+import { spawn, spawnSync } from "child_process";
 import { EventEmitter } from "events";
+import http from "http";
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
@@ -18,11 +19,14 @@ import {
 } from "../lib/qol.mjs";
 import {
     clampContextSizeForModel,
+    createRemoteChatSession,
     fitPromptToContext,
     parseCommonArgs,
-    resolveCompareTargets
+    parseRemoteTarget,
+    resolveCompareTargets,
+    resolveEffectiveCompareMode
 } from "../lib/runtime.mjs";
-import { renderTerminalMarkdown } from "../lib/terminal-markdown.mjs";
+import { renderTerminalMarkdown, visibleWidth, wrapAnsiText } from "../lib/terminal-markdown.mjs";
 import { ChatTuiApp } from "../lib/tui.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -178,6 +182,14 @@ async function testQolAndRuntime() {
 
     const targets = resolveCompareTargets(["https://localhost:8080/v1|remote-m"], []);
     assert.equal(targets[0].endpoint, "https://localhost:8080/v1/chat/completions");
+
+    assert.equal(resolveEffectiveCompareMode("auto", [{ kind: "local" }, { kind: "local" }]), "sequential");
+    assert.equal(resolveEffectiveCompareMode("auto", [{ kind: "local" }, { kind: "remote" }]), "simultaneous");
+    assert.equal(resolveEffectiveCompareMode("simultaneous", [{ kind: "local" }, { kind: "local" }]), "simultaneous");
+
+    const remoteArgs = parseCommonArgs(["--remote", "http://127.0.0.1:11434/v1|qwen2.5:7b", "--api-key", "k1"], ROOT_DIR);
+    assert.equal(remoteArgs.remote, "http://127.0.0.1:11434/v1|qwen2.5:7b");
+    assert.equal(remoteArgs.apiKey, "k1");
 }
 
 function testMarkdownAndMath() {
@@ -195,6 +207,82 @@ function testMarkdownAndMath() {
     assert.ok(plain.includes("\\frac{a}{b}"));
     assert.ok(!plain.includes("\\times"));
     assert.ok(!plain.includes("\\["));
+
+    const wrappedLong = wrapAnsiText(
+        "\x1b[36m@/var/log/app/very-long-unbroken-diagnostic-filename-for-wrap-check.log\x1b[0m, ok",
+        28
+    );
+    const wrappedLines = wrappedLong.split("\n");
+    assert.ok(wrappedLines.length >= 3);
+    for (const line of wrappedLines) {
+        assert.ok(visibleWidth(line) <= 28, `Line exceeded width 28: ${visibleWidth(line)} (${line})`);
+    }
+}
+
+async function testRemotePrimarySessionAndCli() {
+    const seenPayloads = [];
+    const mockSrv = http.createServer(async (req, res) => {
+        if (req.method === "GET" && req.url === "/v1/models") {
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ object: "list", data: [{ id: "mock-remote-7b" }] }));
+            return;
+        }
+        if (req.method === "POST" && req.url === "/v1/chat/completions") {
+            const chunks = [];
+            for await (const c of req) chunks.push(c);
+            const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+            seenPayloads.push(body);
+            res.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8" });
+            res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "Remote " } }] })}\n\n`);
+            res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: `OK (${body.model})` } }] })}\n\n`);
+            res.write("data: [DONE]\n\n");
+            res.end();
+            return;
+        }
+        res.writeHead(404);
+        res.end();
+    });
+
+    await new Promise((resolve) => mockSrv.listen(0, "127.0.0.1", resolve));
+    const port = mockSrv.address().port;
+    try {
+        const target = parseRemoteTarget(`http://127.0.0.1:${port}/v1|mock-remote-7b`);
+        const rs = createRemoteChatSession({ target, systemPrompt: "Be brief" });
+        const r1 = await rs.prompt("turn one");
+        const r2 = await rs.prompt("turn two");
+        assert.equal(r1, "Remote OK (mock-remote-7b)");
+        assert.equal(r2, "Remote OK (mock-remote-7b)");
+        assert.equal(seenPayloads[1].messages.filter((m) => m.role === "user").length, 2);
+        assert.equal(rs.getChatHistory().length, 5);
+
+        const cliRes = await new Promise((resolve, reject) => {
+            const child = spawn(
+                process.execPath,
+                ["chat.mjs", "--remote", `http://127.0.0.1:${port}/v1`, "--once", "ping remote"],
+                { cwd: ROOT_DIR, stdio: ["ignore", "pipe", "pipe"] }
+            );
+            let stdout = "";
+            let stderr = "";
+            child.stdout.on("data", (d) => { stdout += d.toString("utf8"); });
+            child.stderr.on("data", (d) => { stderr += d.toString("utf8"); });
+            const timer = setTimeout(() => {
+                child.kill("SIGKILL");
+                reject(new Error(`chat.mjs --remote timed out\nstdout=${stdout}\nstderr=${stderr}`));
+            }, 10000);
+            child.on("error", (err) => {
+                clearTimeout(timer);
+                reject(err);
+            });
+            child.on("close", (status) => {
+                clearTimeout(timer);
+                resolve({ status, stdout, stderr });
+            });
+        });
+        assert.equal(cliRes.status, 0, `chat.mjs --remote failed: ${cliRes.stderr}`);
+        assert.ok(cliRes.stdout.includes("Remote OK (mock-remote-7b)"));
+    } finally {
+        await new Promise((resolve) => mockSrv.close(resolve));
+    }
 }
 
 async function runTuiWithScript(controller, stepsFn, { columns = 80, rows = 24, timeoutMs = 5000 } = {}) {
@@ -377,6 +465,7 @@ await testCliHelpAndSetup();
 await testChatStoreAndCrossSessionHistory();
 await testQolAndRuntime();
 testMarkdownAndMath();
+await testRemotePrimarySessionAndCli();
 await testTuiSuite();
 await testWebHtmlIntegrity();
 console.log("ALL PORTABLE TESTS PASSED");

@@ -654,7 +654,7 @@
     let promptHistory = [];
     let historyNavIdx = -1;
     let compareEnabled = false;
-    let compareMode = "simultaneous";
+    let compareMode = "auto";
     let compareLanesCfg = [];
     let attachedFilesList = [];
     let queuedPrompts = [];
@@ -662,12 +662,15 @@
 
     function initDefaultCompareLanes() {
       if (compareLanesCfg.length >= 2) return;
+      const toLane = (m) => m.kind === "remote"
+        ? { kind: "remote", url: m.url, model: m.model, apiKey: "" }
+        : { kind: "local", name: m.name };
       if (availableModels.length >= 2) {
-        compareLanesCfg = availableModels.slice(0, 2).map((m) => ({ kind: "local", name: m.name }));
+        compareLanesCfg = availableModels.slice(0, 2).map(toLane);
       } else if (availableModels.length === 1) {
         compareLanesCfg = [
-          { kind: "local", name: availableModels[0].name },
-          { kind: "remote", url: "http://127.0.0.1:3456", model: availableModels[0].name, apiKey: "" }
+          toLane(availableModels[0]),
+          { kind: "remote", url: "http://127.0.0.1:11434/v1", model: availableModels[0].model || availableModels[0].name, apiKey: "" }
         ];
       }
     }
@@ -687,20 +690,24 @@
         const sel = document.createElement("select");
         for (const m of availableModels) {
           const opt = document.createElement("option");
-          opt.value = `local:${m.name}`;
+          opt.value = m.kind === "remote" ? `remote:${m.url}|${m.model}` : `local:${m.name}`;
           opt.textContent = m.displayName;
-          if (lane.kind === "local" && lane.name === m.name) opt.selected = true;
+          if (lane.kind === "local" && m.kind !== "remote" && lane.name === m.name) opt.selected = true;
+          if (lane.kind === "remote" && m.kind === "remote" && lane.url === m.url && lane.model === m.model) opt.selected = true;
           sel.appendChild(opt);
         }
         const remoteOpt = document.createElement("option");
         remoteOpt.value = "remote";
         remoteOpt.textContent = "Remote OpenAI URL...";
-        if (lane.kind === "remote") remoteOpt.selected = true;
+        if (lane.kind === "remote" && !availableModels.some((m) => m.kind === "remote" && m.url === lane.url && m.model === lane.model)) remoteOpt.selected = true;
         sel.appendChild(remoteOpt);
 
         sel.addEventListener("change", () => {
           if (sel.value === "remote") {
-            compareLanesCfg[idx] = { kind: "remote", url: "http://127.0.0.1:3456", model: availableModels[0]?.name || "default", apiKey: "" };
+            compareLanesCfg[idx] = { kind: "remote", url: "http://127.0.0.1:11434/v1", model: availableModels[0]?.name || "default", apiKey: "" };
+          } else if (sel.value.startsWith("remote:")) {
+            const [u, mod] = sel.value.slice(7).split("|");
+            compareLanesCfg[idx] = { kind: "remote", url: u, model: mod || "default", apiKey: "" };
           } else {
             compareLanesCfg[idx] = { kind: "local", name: sel.value.slice(6) };
           }
@@ -760,21 +767,21 @@
     }
 
     function renderModelSelect() {
-      if (availableModels.length > 1) {
-        modelSelect.innerHTML = "";
-        for (const m of availableModels) {
-          const opt = document.createElement("option");
-          opt.value = m.name;
-          opt.textContent = m.displayName;
-          if (m.name === activeModelName) opt.selected = true;
-          modelSelect.appendChild(opt);
-        }
-        modelNameEl.style.display = compareEnabled ? "block" : "none";
-        modelSelect.style.display = compareEnabled ? "none" : "inline-block";
-      } else {
-        modelSelect.style.display = "none";
-        modelNameEl.style.display = "block";
+      modelSelect.innerHTML = "";
+      for (const m of availableModels) {
+        const opt = document.createElement("option");
+        opt.value = m.name;
+        opt.textContent = m.kind === "remote" ? `[remote] ${m.displayName}` : m.displayName;
+        if (m.name === activeModelName) opt.selected = true;
+        modelSelect.appendChild(opt);
       }
+      const customRemoteOpt = document.createElement("option");
+      customRemoteOpt.value = "__custom_remote__";
+      customRemoteOpt.textContent = "Connect OpenAI URL...";
+      modelSelect.appendChild(customRemoteOpt);
+
+      modelNameEl.style.display = compareEnabled ? "block" : "none";
+      modelSelect.style.display = compareEnabled ? "none" : "inline-block";
       modelSelect.disabled = isGenerating;
     }
 
@@ -917,7 +924,11 @@
       streamModeBtn.style.display = compareEnabled ? "inline-block" : "none";
       compareToggleBtn.classList.toggle("active", compareEnabled);
       compareToggleBtn.textContent = compareEnabled ? "Compare: On" : "Compare: Off";
-      streamModeBtn.textContent = compareMode === "simultaneous" ? "Streams: Simultaneous" : "Streams: Sequential";
+      streamModeBtn.textContent = compareMode === "auto"
+        ? "Streams: Auto"
+        : compareMode === "simultaneous"
+          ? "Streams: Simultaneous"
+          : "Streams: Sequential";
       promptInput.placeholder = compareEnabled
         ? `Cross-stream across ${compareLanesCfg.length} targets (${compareMode})...`
         : `Message ${assistantLabel}...`;
@@ -1174,13 +1185,24 @@
     modelSelect.addEventListener("change", async () => {
       const chosen = modelSelect.value;
       if (!chosen || isGenerating || chosen === activeModelName) return;
+      let payload = { model: chosen };
+      if (chosen === "__custom_remote__") {
+        const enteredUrl = window.prompt("OpenAI-compatible base URL (e.g. http://127.0.0.1:11434/v1):", "http://127.0.0.1:11434/v1");
+        if (!enteredUrl || !enteredUrl.trim()) {
+          renderModelSelect();
+          return;
+        }
+        const enteredModel = window.prompt("Model name (optional, blank = auto-detect):", "") || "";
+        const enteredKey = window.prompt("Bearer API key (optional):", "") || "";
+        payload = { url: enteredUrl.trim(), model: enteredModel.trim(), apiKey: enteredKey.trim() };
+      }
       modelSelect.disabled = true;
       backendBadgeEl.textContent = "loading";
       try {
         const res = await fetch("/api/model", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ model: chosen })
+          body: JSON.stringify(payload)
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
@@ -1196,6 +1218,9 @@
         backendBadgeEl.textContent = data.backend;
         emptyTitleEl.textContent = assistantLabel;
         document.title = `${data.model} · Local Chat`;
+        if (payload.url && !availableModels.some((m) => m.name === data.model)) {
+          availableModels.push({ kind: "remote", name: data.model, displayName: data.displayName, url: payload.url, model: data.model });
+        }
         renderStatsBar();
         updateCompareButtons();
         await refreshHistory();
@@ -1222,7 +1247,11 @@
     });
 
     streamModeBtn.addEventListener("click", () => {
-      compareMode = compareMode === "simultaneous" ? "sequential" : "simultaneous";
+      compareMode = compareMode === "auto"
+        ? "simultaneous"
+        : compareMode === "simultaneous"
+          ? "sequential"
+          : "auto";
       updateCompareButtons();
       promptInput.focus();
     });

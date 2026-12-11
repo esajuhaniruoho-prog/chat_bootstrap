@@ -12,9 +12,10 @@ const EXIT_COMMANDS = new Set(["/exit", "/quit", "exit", "quit"]);
 
 const SLASH_COMMANDS = [
     { cmd: "/clear", desc: "Start a new chat session" },
-    { cmd: "/compare", desc: "Side-by-side 2-model compare (/compare sim | seq | off)" },
+    { cmd: "/compare", desc: "Side-by-side compare (/compare auto | seq | sim | off)" },
     { cmd: "/history", desc: "Browse, resume, or delete saved chats" },
-    { cmd: "/model", desc: "Switch GGUF model in models/" },
+    { cmd: "/model", desc: "Switch local GGUF or discovered OpenAI model" },
+    { cmd: "/remote", desc: "Connect single chat to OpenAI URL (/remote <url|model>)" },
     { cmd: "/system", desc: "Switch system prompt preset or set custom" },
     { cmd: "/temp", desc: "Set temperature (e.g. /temp 0.2)" },
     { cmd: "/copy", desc: "Copy last reply (or /copy code)" },
@@ -325,7 +326,7 @@ function ChatTuiApp({ controller }) {
     const [promptHistory, setPromptHistory] = useState(() => controller.getInitialPromptHistory());
     const [historyNavIdx, setHistoryNavIdx] = useState(-1);
     const [fileHints, setFileHints] = useState([]);
-    const [compareCfg, setCompareCfg] = useState({ enabled: false, mode: "simultaneous", targets: null });
+    const [compareCfg, setCompareCfg] = useState({ enabled: false, mode: "auto", targets: null });
     const [compareLanes, setCompareLanes] = useState([]);
     const [queuedPrompts, setQueuedPrompts] = useState([]);
 
@@ -398,8 +399,34 @@ function ChatTuiApp({ controller }) {
 
         if (lower === "/help") {
             pushSystemNote(
-                "Commands: /clear · /compare [sim|seq|off] · /history · /model · /system [text] · /temp <n> · /copy [code] · /print · /export · quit | Esc\nTip: Type @path + Tab to attach a local file."
+                "Commands: /clear · /compare [auto|sim|seq|off] · /history · /model · /remote <url|model> · /system [text] · /temp <n> · /copy [code] · /print · quit | Esc\nTip: Drop files or type @path + Tab to attach."
             );
+            return;
+        }
+
+        if (lower === "/remote" || lower.startsWith("/remote ")) {
+            const spec = text.slice(7).trim();
+            if (!spec) {
+                pushSystemNote("Usage: /remote <http://host:port/v1|model>");
+                return;
+            }
+            pushSystemNote(`Connecting to remote endpoint: ${spec}...`);
+            try {
+                const nextInfo = await controller.switchModel(`remote:${spec}`);
+                setModelInfo(nextInfo);
+                setStaticItems((prev) => [
+                    ...prev,
+                    {
+                        id: `banner_${Date.now()}`,
+                        kind: "banner",
+                        modelName: nextInfo.modelName,
+                        backend: nextInfo.backend,
+                        sessionId: nextInfo.sessionId
+                    }
+                ]);
+            } catch (err) {
+                pushSystemNote(`Remote connect failed: ${err?.message || err}`);
+            }
             return;
         }
 
@@ -417,6 +444,7 @@ function ChatTuiApp({ controller }) {
                 const tl = tok.toLowerCase();
                 if (tl === "seq" || tl === "sequential") nextMode = "sequential";
                 else if (tl === "sim" || tl === "simultaneous") nextMode = "simultaneous";
+                else if (tl === "auto") nextMode = "auto";
                 else targetArgs.push(tok);
             }
             const nextTargets = targetArgs.length >= 2 ? targetArgs : compareCfg.targets;
@@ -428,7 +456,10 @@ function ChatTuiApp({ controller }) {
             }
             setCompareCfg({ enabled: nextEnabled, mode: nextMode, targets: nextTargets });
             const label = nextTargets ? nextTargets.join(" vs ") : `${models.length} local models`;
-            pushSystemNote(nextEnabled ? `Compare mode ON (${nextMode} · ${label}).` : "Compare mode disabled.");
+            const modeNote = nextMode === "auto"
+                ? (nextTargets?.some((t) => /^https?:\/\//i.test(t)) ? "auto -> simultaneous" : "auto -> sequential")
+                : nextMode;
+            pushSystemNote(nextEnabled ? `Compare mode ON (${modeNote} · ${label}).` : "Compare mode disabled.");
             return;
         }
 
@@ -454,17 +485,30 @@ function ChatTuiApp({ controller }) {
         }
 
         if (lower === "/model") {
-            const models = await listGgufModels(controller.modelsDir);
+            const models = typeof controller.listAvailableModels === "function"
+                ? await controller.listAvailableModels()
+                : (await listGgufModels(controller.modelsDir)).map((m) => ({
+                      kind: "local",
+                      name: m,
+                      displayName: m,
+                      path: path.join(controller.modelsDir, m)
+                  }));
             setPicker({
                 type: "model",
-                title: "Select GGUF Model",
+                title: "Select Local GGUF or Remote Endpoint",
                 hint: "↑/↓ select · Enter load · Esc cancel",
-                emptyText: "No .gguf files found in models/.",
-                items: models.map((m) => ({
-                    key: m,
-                    value: path.join(controller.modelsDir, m),
-                    label: m === modelInfo.modelName ? `${m}  (active)` : m
-                }))
+                emptyText: "No .gguf files or running OpenAI endpoints found. Use /remote <url|model>.",
+                items: models.map((m) => {
+                    const isLocal = m.kind !== "remote";
+                    const val = isLocal ? m.path : m;
+                    const active = m.name === modelInfo.modelName || m.displayName === modelInfo.displayName;
+                    const textLabel = isLocal ? m.name : `[remote] ${m.displayName}`;
+                    return {
+                        key: m.name,
+                        value: val,
+                        label: active ? `${textLabel}  (active)` : textLabel
+                    };
+                })
             });
             setPickerIdx(0);
             return;
@@ -576,6 +620,10 @@ function ChatTuiApp({ controller }) {
                 const attachedFiles = Array.isArray(out) ? [] : (out?.attachedFiles || []);
                 const skippedFiles = Array.isArray(out) ? [] : (out?.skippedFiles || []);
                 setModelInfo(controller.getInfo());
+                const effectiveLabel = compareCfg.mode === "auto"
+                    ? (compareCfg.targets?.some((t) => /^https?:\/\//i.test(t)) ? "auto -> sim" : "auto -> seq")
+                    : compareCfg.mode;
+                const cmpMode = Array.isArray(out) ? effectiveLabel : (out?.effectiveMode || effectiveLabel);
                 setStaticItems((prev) => [
                     ...prev,
                     {
@@ -583,7 +631,7 @@ function ChatTuiApp({ controller }) {
                         kind: "compare",
                         userText: text,
                         attachedFiles,
-                        mode: compareCfg.mode,
+                        mode: cmpMode,
                         results
                     }
                 ]);
@@ -783,7 +831,10 @@ function ChatTuiApp({ controller }) {
                         })
                         .catch((err) => pushSystemNote(`Failed to load chat: ${err?.message || err}`));
                 } else if (mode === "model") {
-                    pushSystemNote(`Loading model: ${path.basename(chosen.value)}...`);
+                    const targetLabel = typeof chosen.value === "string"
+                        ? path.basename(chosen.value)
+                        : chosen.value?.displayName || chosen.key;
+                    pushSystemNote(`Loading model: ${targetLabel}...`);
                     void controller
                         .switchModel(chosen.value)
                         .then((nextInfo) => {

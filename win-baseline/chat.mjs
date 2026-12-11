@@ -6,12 +6,17 @@ import { expandAtFiles, exportSessionMarkdown } from "./lib/qol.mjs";
 import {
     buildPromptOptions,
     createModelPool,
+    createRemoteChatSession,
+    discoverRemoteEndpoints,
     fitPromptToContext,
     formatCliHelp,
     listModelsBySize,
     parseCommonArgs,
+    parseRemoteTarget,
     resolveCompareTargets,
+    resolveEffectiveCompareMode,
     resolveModelPath,
+    resolveRemoteTargetModel,
     runCompareLanes
 } from "./lib/runtime.mjs";
 import { renderTerminalMarkdown } from "./lib/terminal-markdown.mjs";
@@ -135,35 +140,89 @@ async function main() {
             : await store.loadSession(opts.resume);
     }
 
-    let explicitModel = opts.modelPath;
-    if (!explicitModel && currentDoc?.model) {
-        const available = await listModelsBySize(opts.modelsDir);
-        const match = available.find((m) => m.name === currentDoc.model || m.displayName === currentDoc.model);
-        if (match) explicitModel = match.path;
-    }
-
-    let modelPath = await resolveModelPath(explicitModel, opts.modelsDir);
-    let modelName = path.basename(modelPath);
     let promptOpts = buildPromptOptions(opts);
+    let llama = null;
+    let pool = null;
+    let gpuBackendName = "cpu";
+    const ensureLocalPool = async () => {
+        if (pool) return { llama, pool, backend: gpuBackendName };
+        llama = await getLlama({
+            ...(opts.cpu ? { gpu: false } : {}),
+            logLevel: LlamaLogLevel.error
+        });
+        gpuBackendName = llama.gpu || "cpu";
+        pool = createModelPool(llama, opts.contextSize);
+        return { llama, pool, backend: gpuBackendName };
+    };
 
-    const llama = await getLlama({
-        ...(opts.cpu ? { gpu: false } : {}),
-        logLevel: LlamaLogLevel.error
-    });
-    const backend = llama.gpu || "cpu";
-    const pool = createModelPool(llama, opts.contextSize);
+    let modelPath = null;
+    let modelName = "";
+    let backend = "cpu";
+    let activeEntry = null;
+    let activeRemote = null;
+    let session = null;
 
-    let activeEntry = await pool.ensureLoaded(modelPath);
-    let session = new LlamaChatSession({
-        contextSequence: activeEntry.sequence,
-        systemPrompt: opts.systemPrompt
-    });
+    const activateLocalModel = async (targetPath, sysPrompt = opts.systemPrompt) => {
+        const local = await ensureLocalPool();
+        const entry = await local.pool.ensureLoaded(targetPath);
+        if (session) session.dispose({ disposeSequence: false });
+        entry.sequence.eraseContextTokenRanges([{ start: 0, end: entry.sequence.nextTokenIndex }]);
+        activeEntry = entry;
+        activeRemote = null;
+        modelPath = targetPath;
+        modelName = entry.name;
+        backend = local.backend;
+        session = new LlamaChatSession({
+            contextSequence: entry.sequence,
+            systemPrompt: sysPrompt
+        });
+    };
+
+    const activateRemoteModel = async (spec, sysPrompt = opts.systemPrompt) => {
+        const parsed = parseRemoteTarget(spec, opts.apiKey);
+        const resolved = await resolveRemoteTargetModel(parsed);
+        if (session) session.dispose({ disposeSequence: false });
+        activeEntry = null;
+        activeRemote = resolved;
+        modelPath = null;
+        modelName = resolved.displayName;
+        backend = "remote";
+        session = createRemoteChatSession({ target: resolved, systemPrompt: sysPrompt });
+    };
+
+    if (opts.remote) {
+        await activateRemoteModel(opts.remote);
+    } else if (opts.modelPath) {
+        await activateLocalModel(opts.modelPath);
+    } else if (currentDoc?.remoteUrl) {
+        await activateRemoteModel({ url: currentDoc.remoteUrl, model: currentDoc.model, apiKey: opts.apiKey });
+    } else {
+        const availableLocal = await listModelsBySize(opts.modelsDir);
+        let chosenLocal = null;
+        if (currentDoc?.model) {
+            chosenLocal = availableLocal.find((m) => m.name === currentDoc.model || m.displayName === currentDoc.model)?.path || null;
+        }
+        if (!chosenLocal && availableLocal.length > 0) {
+            chosenLocal = await resolveModelPath(null, opts.modelsDir);
+        }
+        if (chosenLocal) {
+            await activateLocalModel(chosenLocal);
+        } else {
+            const remoteFound = await discoverRemoteEndpoints();
+            if (remoteFound.length > 0) {
+                await activateRemoteModel(remoteFound[0]);
+            } else {
+                throw new Error(`No .gguf files found in ${opts.modelsDir} and no local OpenAI server detected. Run: npm run setup   or pass --remote <url|model>.`);
+            }
+        }
+    }
 
     if (currentDoc?.chatHistory) {
         session.setChatHistory(currentDoc.chatHistory);
     }
     if (!currentDoc) {
-        currentDoc = store.createSession(modelName, opts.systemPrompt);
+        currentDoc = store.createSession(activeRemote ? activeRemote.model : modelName, opts.systemPrompt);
+        if (activeRemote) currentDoc.remoteUrl = activeRemote.baseUrl;
     }
     const crossSessionPrompts = await store.getRecentUserPrompts(100);
 
@@ -173,8 +232,8 @@ async function main() {
             await runHeadless({ opts, session, store, currentDoc, modelName, backend, promptOpts, activeEntry });
             if (opts.once === null) printResumeHint(currentDoc);
         } finally {
-            await pool.disposeAll();
-            await llama.dispose();
+            if (pool) await pool.disposeAll();
+            if (llama) await llama.dispose();
         }
         return;
     }
@@ -185,12 +244,13 @@ async function main() {
         getInfo() {
             return {
                 modelName,
-                displayName: modelName.replace(/\.gguf$/i, ""),
+                displayName: activeRemote ? activeRemote.displayName : modelName.replace(/\.gguf$/i, ""),
                 backend,
                 sessionId: currentDoc.id,
                 temperature: promptOpts.temperature,
-                contextUsed: activeEntry.sequence.nextTokenIndex || 0,
-                contextSize: activeEntry.sequence.contextSize || opts.contextSize
+                contextUsed: activeEntry?.sequence?.nextTokenIndex || 0,
+                contextSize: activeEntry?.sequence?.contextSize || opts.contextSize,
+                isRemote: Boolean(activeRemote)
             };
         },
         getInitialStaticItems() {
@@ -229,19 +289,13 @@ async function main() {
         },
         async loadSession(id) {
             const loaded = await store.loadSession(id);
-            if (loaded.model && loaded.model !== modelName) {
+            if (loaded.remoteUrl) {
+                await activateRemoteModel({ url: loaded.remoteUrl, model: loaded.model, apiKey: opts.apiKey }, loaded.systemPrompt || opts.systemPrompt);
+            } else if (loaded.model && loaded.model !== modelName) {
                 const available = await listModelsBySize(opts.modelsDir);
                 const match = available.find((m) => m.name === loaded.model || m.displayName === loaded.model);
                 if (match) {
-                    session.dispose({ disposeSequence: false });
-                    activeEntry = await pool.ensureLoaded(match.path);
-                    modelPath = match.path;
-                    modelName = match.name;
-                    activeEntry.sequence.eraseContextTokenRanges([{ start: 0, end: activeEntry.sequence.nextTokenIndex }]);
-                    session = new LlamaChatSession({
-                        contextSequence: activeEntry.sequence,
-                        systemPrompt: opts.systemPrompt
-                    });
+                    await activateLocalModel(match.path, loaded.systemPrompt || opts.systemPrompt);
                 }
             }
             session.resetChatHistory();
@@ -257,24 +311,26 @@ async function main() {
             await store.deleteSession(id);
             if (currentDoc.id === id) {
                 session.resetChatHistory();
-                currentDoc = store.createSession(modelName, opts.systemPrompt);
+                currentDoc = store.createSession(activeRemote ? activeRemote.model : modelName, opts.systemPrompt);
+                if (activeRemote) currentDoc.remoteUrl = activeRemote.baseUrl;
             }
             return controller.getInfo();
         },
         async resetSession() {
             session.resetChatHistory();
-            currentDoc = store.createSession(modelName, opts.systemPrompt);
+            currentDoc = store.createSession(activeRemote ? activeRemote.model : modelName, opts.systemPrompt);
+            if (activeRemote) currentDoc.remoteUrl = activeRemote.baseUrl;
             return controller.getInfo();
         },
         async setSystemPrompt(nextSystem) {
             opts.systemPrompt = nextSystem;
-            session.dispose({ disposeSequence: false });
-            activeEntry.sequence.eraseContextTokenRanges([{ start: 0, end: activeEntry.sequence.nextTokenIndex }]);
-            session = new LlamaChatSession({
-                contextSequence: activeEntry.sequence,
-                systemPrompt: opts.systemPrompt
-            });
-            currentDoc = store.createSession(modelName, opts.systemPrompt);
+            if (activeRemote) {
+                await activateRemoteModel(activeRemote, opts.systemPrompt);
+            } else if (modelPath) {
+                await activateLocalModel(modelPath, opts.systemPrompt);
+            }
+            currentDoc = store.createSession(activeRemote ? activeRemote.model : modelName, opts.systemPrompt);
+            if (activeRemote) currentDoc.remoteUrl = activeRemote.baseUrl;
             return controller.getInfo();
         },
         setTemperature(nextTemp) {
@@ -285,37 +341,49 @@ async function main() {
         async exportCurrentSession() {
             return exportSessionMarkdown(currentDoc, opts.chatsDir);
         },
-        async switchModel(nextPath) {
-            session.dispose({ disposeSequence: false });
-            activeEntry = await pool.ensureLoaded(nextPath);
-            modelPath = nextPath;
-            modelName = path.basename(modelPath);
-            activeEntry.sequence.eraseContextTokenRanges([{ start: 0, end: activeEntry.sequence.nextTokenIndex }]);
-            session = new LlamaChatSession({
-                contextSequence: activeEntry.sequence,
-                systemPrompt: opts.systemPrompt
-            });
-            if (currentDoc.chatHistory) {
-                session.setChatHistory(currentDoc.chatHistory);
+        async listAvailableModels() {
+            const [localModels, remoteModels] = await Promise.all([
+                listModelsBySize(opts.modelsDir),
+                discoverRemoteEndpoints()
+            ]);
+            return [...localModels, ...remoteModels];
+        },
+        async switchModel(nextTarget) {
+            const prevHistory = session?.getChatHistory?.() || currentDoc.chatHistory;
+            if (typeof nextTarget === "object" && nextTarget?.kind === "remote") {
+                await activateRemoteModel(nextTarget);
+            } else if (typeof nextTarget === "string" && /^remote:/i.test(nextTarget)) {
+                await activateRemoteModel(nextTarget.slice(7));
+            } else {
+                await activateLocalModel(nextTarget);
             }
-            currentDoc.model = modelName;
+            if (prevHistory) session.setChatHistory(prevHistory);
+            currentDoc.model = activeRemote ? activeRemote.model : modelName;
+            if (activeRemote) currentDoc.remoteUrl = activeRemote.baseUrl;
+            else delete currentDoc.remoteUrl;
             return controller.getInfo();
+        },
+        async switchRemote(rawSpec) {
+            return controller.switchModel(`remote:${rawSpec}`);
         },
         async previewCompareTargets(requestedTargets) {
             const available = await listModelsBySize(opts.modelsDir);
-            return resolveCompareTargets(requestedTargets, available).map((t) => t.displayName);
+            const targets = resolveCompareTargets(requestedTargets, available);
+            return targets.map((t) => t.displayName);
         },
         async runCompare(userText, { mode, targets: requestedTargets, signal, onLaneUpdate }) {
             const { expandedPrompt, attachedFiles, skippedFiles } = await expandAtFiles(userText, process.cwd());
             const available = await listModelsBySize(opts.modelsDir);
             const targets = resolveCompareTargets(requestedTargets, available);
+            const effectiveMode = resolveEffectiveCompareMode(mode, targets);
+            const { pool: comparePool } = targets.some((t) => t.kind !== "remote") ? await ensureLocalPool() : { pool: null };
             const results = await runCompareLanes({
-                pool,
+                pool: comparePool,
                 targets,
                 promptText: expandedPrompt,
                 systemPrompt: opts.systemPrompt,
                 promptOpts,
-                mode,
+                mode: effectiveMode,
                 signal,
                 onLaneEvent(laneIdx, evt) {
                     if (evt.status) {
@@ -331,13 +399,13 @@ async function main() {
             });
             const now = new Date().toISOString();
             currentDoc.messages.push({ role: "user", text: userText, attachedFiles, timestamp: now });
-            currentDoc.messages.push({ role: "compare", results, mode, timestamp: now });
+            currentDoc.messages.push({ role: "compare", results, mode: effectiveMode, timestamp: now });
             await store.saveSession(currentDoc);
-            return { results, attachedFiles, skippedFiles };
+            return { results, attachedFiles, skippedFiles, effectiveMode };
         },
         async runTurn(userText, { signal, onChunk }) {
             const { expandedPrompt, attachedFiles, skippedFiles } = await expandAtFiles(userText, process.cwd());
-            const fitted = fitPromptToContext(expandedPrompt, activeEntry, promptOpts);
+            const fitted = activeEntry ? fitPromptToContext(expandedPrompt, activeEntry, promptOpts) : { prompt: expandedPrompt, trimmed: false };
             let assistantText = "";
             try {
                 await session.prompt(fitted.prompt, {
@@ -364,8 +432,8 @@ async function main() {
             return { attachedFiles, skippedFiles, trimmedContext: fitted.trimmed };
         },
         async dispose() {
-            await pool.disposeAll();
-            await llama.dispose();
+            if (pool) await pool.disposeAll();
+            if (llama) await llama.dispose();
         }
     };
 

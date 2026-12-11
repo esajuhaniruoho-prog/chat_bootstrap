@@ -8,6 +8,8 @@ export function parseCommonArgs(argv, rootDir) {
     const opts = {
         help: false,
         modelPath: null,
+        remote: process.env.OPENAI_BASE_URL || null,
+        apiKey: process.env.OPENAI_API_KEY || "",
         modelsDir: path.join(rootDir, "models"),
         chatsDir: path.join(rootDir, "chats"),
         port: Number(process.env.PORT) || 3456,
@@ -26,12 +28,14 @@ export function parseCommonArgs(argv, rootDir) {
         const arg = argv[i];
         if (arg === "--help" || arg === "-h") opts.help = true;
         else if (arg === "--model" && argv[i + 1]) opts.modelPath = path.resolve(argv[++i]);
+        else if (arg === "--remote" && argv[i + 1]) opts.remote = argv[++i];
+        else if (arg === "--api-key" && argv[i + 1]) opts.apiKey = argv[++i];
         else if (arg === "--port" && argv[i + 1]) opts.port = Number(argv[++i]) || 3456;
         else if (arg === "--cpu") opts.cpu = true;
         else if (arg === "--open") opts.open = true;
         else if (arg === "--color") opts.color = true;
         else if (arg === "--once" && argv[i + 1]) opts.once = argv[++i];
-        else if (arg === "--context-size" && argv[i + 1]) opts.contextSize = Number(argv[++i]) || 4096;
+        else if (arg === "--context-size" && argv[i + 1]) opts.contextSize = Number(argv[++i]) || 8192;
         else if (arg === "--temperature" && argv[i + 1]) {
             const parsed = Number(argv[++i]);
             if (!Number.isNaN(parsed) && parsed >= 0) opts.temperature = parsed;
@@ -56,6 +60,8 @@ export function formatCliHelp(entry) {
             "",
             "Options:",
             "  --model <path>         Path to a .gguf model file (defaults to newest in models/)",
+            "  --remote <url|model>   Use an OpenAI-compatible API as the active chat backend",
+            "  --api-key <key>        Bearer API key for remote endpoints (or OPENAI_API_KEY)",
             "  --port <n>             HTTP port (default: 3456)",
             "  --open                 Open browser UI on startup",
             "  --cpu                  Force CPU inference (disable GPU offload)",
@@ -72,6 +78,8 @@ export function formatCliHelp(entry) {
         "Options:",
         "  --resume [id]          Resume latest chat or specific session ID from chats/",
         "  --model <path>         Path to a .gguf model file (defaults to session or newest)",
+        "  --remote <url|model>   Use an OpenAI-compatible API (e.g. http://127.0.0.1:11434/v1|qwen2.5:7b)",
+        "  --api-key <key>        Bearer API key for remote endpoints (or OPENAI_API_KEY)",
         "  --cpu                  Force CPU inference (disable GPU offload)",
         "  --once \"<prompt>\"      Run a single prompt headlessly and exit (not saved)",
         "  --color                Force ANSI colors in headless/piped output",
@@ -81,7 +89,7 @@ export function formatCliHelp(entry) {
         "  --system \"<prompt>\"    System prompt override",
         "  -h, --help             Show this help message",
         "",
-        "In-chat commands: /clear · /compare · /history · /model · /system · /temp · /copy · /print · quit"
+        "In-chat commands: /clear · /compare · /history · /model · /remote · /system · /temp · /copy · /print · quit"
     ].join("\n");
 }
 
@@ -318,9 +326,165 @@ function normalizeChatCompletionsUrl(rawUrl) {
     return `${trimmed}/v1/chat/completions`;
 }
 
-async function streamRemoteTarget({ target, promptText, systemPrompt, promptOpts, signal, onToken }) {
+function normalizeModelsUrl(rawUrl) {
+    return normalizeChatCompletionsUrl(rawUrl).replace(/\/chat\/completions$/i, "/models");
+}
+
+export function parseRemoteTarget(spec, defaultApiKey = "") {
+    if (typeof spec === "string") {
+        const trimmed = spec.trim();
+        const pipeIdx = trimmed.indexOf("|");
+        const urlPart = pipeIdx >= 0 ? trimmed.slice(0, pipeIdx).trim() : trimmed;
+        const modelPart = pipeIdx >= 0 ? trimmed.slice(pipeIdx + 1).trim() : "";
+        const model = modelPart || "default";
+        return {
+            kind: "remote",
+            baseUrl: urlPart.replace(/\/+$/, ""),
+            endpoint: normalizeChatCompletionsUrl(urlPart),
+            model,
+            apiKey: defaultApiKey,
+            name: `remote:${urlPart}|${model}`,
+            displayName: modelPart ? `${modelPart} (remote)` : `${urlPart} (remote)`
+        };
+    }
+    const urlPart = String(spec?.url || spec?.endpoint || "").trim();
+    const model = String(spec?.model || "default").trim() || "default";
+    return {
+        kind: "remote",
+        baseUrl: urlPart.replace(/\/+$/, ""),
+        endpoint: normalizeChatCompletionsUrl(urlPart),
+        model,
+        apiKey: spec?.apiKey || defaultApiKey,
+        name: `remote:${urlPart}|${model}`,
+        displayName: spec?.label || `${model} (remote)`
+    };
+}
+
+export async function discoverRemoteEndpoints({ timeoutMs = 450 } = {}) {
+    const probes = [
+        { label: "Ollama", baseUrl: "http://127.0.0.1:11434/v1" },
+        { label: "LM Studio", baseUrl: "http://127.0.0.1:1234/v1" },
+        { label: "Local OpenAI", baseUrl: "http://127.0.0.1:8080/v1" }
+    ];
+    const discovered = [];
+    await Promise.all(
+        probes.map(async (p) => {
+            const ac = new AbortController();
+            const timer = setTimeout(() => ac.abort(), timeoutMs);
+            try {
+                const res = await fetch(`${p.baseUrl}/models`, { signal: ac.signal });
+                if (!res.ok) return;
+                const data = await res.json();
+                const ids = Array.isArray(data?.data) ? data.data.map((m) => m?.id).filter(Boolean) : [];
+                for (const id of ids.slice(0, 6)) {
+                    discovered.push(parseRemoteTarget({ url: p.baseUrl, model: id, label: `${id} (${p.label})` }));
+                }
+            } catch {
+                // Endpoint not running locally
+            } finally {
+                clearTimeout(timer);
+            }
+        })
+    );
+    return discovered;
+}
+
+export async function resolveRemoteTargetModel(target) {
+    if (target.model && target.model !== "default") return target;
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 1500);
+    try {
+        const headers = {};
+        if (target.apiKey) headers.Authorization = `Bearer ${target.apiKey}`;
+        const res = await fetch(normalizeModelsUrl(target.endpoint), { headers, signal: ac.signal });
+        if (!res.ok) return target;
+        const json = await res.json();
+        const firstId = json?.data?.[0]?.id;
+        if (firstId) {
+            return parseRemoteTarget({ url: target.baseUrl || target.endpoint, model: firstId, apiKey: target.apiKey });
+        }
+    } catch {
+        // Keep fallback "default"
+    } finally {
+        clearTimeout(timer);
+    }
+    return target;
+}
+
+export function resolveEffectiveCompareMode(requestedMode, targets) {
+    if (requestedMode === "sequential" || requestedMode === "simultaneous") {
+        return requestedMode;
+    }
+    const list = Array.isArray(targets) ? targets : [];
+    const allLocal = list.length > 1 && list.every((t) => t.kind !== "remote");
+    return allLocal ? "sequential" : "simultaneous";
+}
+
+function historyToOpenAiMessages(history, systemPrompt) {
+    const out = [];
+    if (systemPrompt) out.push({ role: "system", content: systemPrompt });
+    for (const item of history || []) {
+        if (!item) continue;
+        if (item.type === "system") {
+            const text = typeof item.text === "string" ? item.text : "";
+            if (text && out.length === 0) out.push({ role: "system", content: text });
+        } else if (item.type === "user") {
+            const text = typeof item.text === "string" ? item.text : "";
+            if (text) out.push({ role: "user", content: text });
+        } else if (item.type === "model") {
+            const text = Array.isArray(item.response)
+                ? item.response.filter((r) => typeof r === "string").join("")
+                : String(item.response || "");
+            if (text) out.push({ role: "assistant", content: text });
+        }
+    }
+    return out;
+}
+
+export function createRemoteChatSession({ target, systemPrompt = DEFAULT_SYSTEM_PROMPT }) {
+    let history = systemPrompt ? [{ type: "system", text: systemPrompt }] : [];
+
+    return {
+        kind: "remote",
+        async prompt(userText, { temperature = 0.6, maxTokens = 1024, signal, onTextChunk } = {}) {
+            const messages = [...historyToOpenAiMessages(history, systemPrompt), { role: "user", content: userText }];
+            let reply = "";
+            await streamRemoteTarget({
+                target,
+                messages,
+                promptOpts: { temperature, maxTokens },
+                signal,
+                onToken(chunk) {
+                    reply += chunk;
+                    onTextChunk?.(chunk);
+                }
+            });
+            history.push({ type: "user", text: userText });
+            history.push({ type: "model", response: [reply] });
+            return reply;
+        },
+        getChatHistory() {
+            return structuredClone(history);
+        },
+        setChatHistory(nextHistory) {
+            history = Array.isArray(nextHistory) ? structuredClone(nextHistory) : [];
+        },
+        resetChatHistory() {
+            history = systemPrompt ? [{ type: "system", text: systemPrompt }] : [];
+        },
+        dispose() {}
+    };
+}
+
+async function streamRemoteTarget({ target, promptText, systemPrompt, messages, promptOpts, signal, onToken }) {
     const headers = { "Content-Type": "application/json" };
     if (target.apiKey) headers.Authorization = `Bearer ${target.apiKey}`;
+    const reqMessages = Array.isArray(messages)
+        ? messages
+        : [
+              ...(systemPrompt ? [{ role: "system", content: systemPrompt }] : []),
+              { role: "user", content: promptText }
+          ];
 
     const res = await fetch(target.endpoint, {
         method: "POST",
@@ -331,10 +495,7 @@ async function streamRemoteTarget({ target, promptText, systemPrompt, promptOpts
             stream: true,
             temperature: promptOpts.temperature,
             max_tokens: promptOpts.maxTokens,
-            messages: [
-                ...(systemPrompt ? [{ role: "system", content: systemPrompt }] : []),
-                { role: "user", content: promptText }
-            ]
+            messages: reqMessages
         })
     });
 
@@ -385,10 +546,11 @@ export async function runCompareLanes({
     promptText,
     systemPrompt,
     promptOpts,
-    mode = "simultaneous",
+    mode = "auto",
     signal,
     onLaneEvent
 }) {
+    const effectiveMode = resolveEffectiveCompareMode(mode, targets);
     const prepared = [];
     for (let i = 0; i < targets.length; i++) {
         onLaneEvent?.(i, { model: targets[i].displayName });
@@ -468,7 +630,7 @@ export async function runCompareLanes({
         };
     };
 
-    if (mode === "sequential") {
+    if (effectiveMode === "sequential") {
         const results = [];
         for (let i = 0; i < prepared.length; i++) {
             results.push(await runLane(i));

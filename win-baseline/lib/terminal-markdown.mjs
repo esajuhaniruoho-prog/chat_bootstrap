@@ -50,6 +50,28 @@ export function wrapAnsiText(text, maxWidth = 78, firstLinePrefix = "", otherLin
             }
         };
 
+        const flushLongToken = (token) => {
+            const pieces = token.split(/(\x1b\[[0-9;]*m)/g);
+            for (const piece of pieces) {
+                if (!piece) continue;
+                if (/^\x1b\[[0-9;]*m$/.test(piece)) {
+                    current += piece;
+                    trackCodes(piece);
+                    continue;
+                }
+                for (const ch of piece) {
+                    if (currentWidth >= width) {
+                        if (activeCodes.length > 0) current += ANSI.reset;
+                        lines.push(current);
+                        current = nextPrefix + activeCodes.join("");
+                        currentWidth = visibleWidth(nextPrefix);
+                    }
+                    current += ch;
+                    currentWidth += 1;
+                }
+            }
+        };
+
         for (const token of words) {
             if (!token) continue;
             const isSpaces = /^ +$/.test(token);
@@ -68,13 +90,17 @@ export function wrapAnsiText(text, maxWidth = 78, firstLinePrefix = "", otherLin
             if (currentWidth > visibleWidth(prefix) && currentWidth + tokWidth > width) {
                 if (activeCodes.length > 0) current += ANSI.reset;
                 lines.push(current);
-                current = nextPrefix + activeCodes.join("") + token;
-                currentWidth = visibleWidth(nextPrefix) + tokWidth;
+                current = nextPrefix + activeCodes.join("");
+                currentWidth = visibleWidth(nextPrefix);
+            }
+
+            if (visibleWidth(nextPrefix) + tokWidth > width) {
+                flushLongToken(token);
             } else {
                 current += token;
                 currentWidth += tokWidth;
+                trackCodes(token);
             }
-            trackCodes(token);
         }
 
         if (activeCodes.length > 0) current += ANSI.reset;
