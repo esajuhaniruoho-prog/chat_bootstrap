@@ -1,0 +1,1333 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Local Chat</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0f1117;
+      --sidebar: #131620;
+      --surface: #171a23;
+      --surface-2: #1f2430;
+      --border: #2a3040;
+      --text: #e7eaf3;
+      --muted: #9aa3b8;
+      --accent: #4f8cff;
+      --accent-hover: #3b78eb;
+      --user-bg: #22304d;
+      --code-bg: #0b0d12;
+      --danger: #e05d6f;
+      --ok: #38c172;
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      font-size: 15px;
+      line-height: 1.55;
+    }
+
+    .layout {
+      display: flex;
+      height: 100vh;
+      overflow: hidden;
+    }
+
+    aside {
+      width: 250px;
+      background: var(--sidebar);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      flex-shrink: 0;
+    }
+
+    .sidebar-head {
+      padding: 14px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      gap: 8px;
+    }
+
+    .sidebar-head .btn { flex: 1; }
+
+    .history-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .history-item {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid transparent;
+      cursor: pointer;
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    .history-item:hover { background: var(--surface); color: var(--text); }
+    .history-item.active { background: var(--surface-2); border-color: var(--border); color: var(--text); }
+    .history-title { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+    .del-btn {
+      background: transparent;
+      border: none;
+      color: var(--muted);
+      cursor: pointer;
+      font-size: 14px;
+      padding: 0 4px;
+      border-radius: 4px;
+      opacity: 0;
+    }
+
+    .history-item:hover .del-btn { opacity: 1; }
+    .del-btn:hover { color: var(--danger); }
+
+    .app {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      min-width: 0;
+    }
+
+    .app-inner {
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+      width: 100%;
+      max-width: 1180px;
+      margin: 0 auto;
+    }
+
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 20px;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg);
+      flex-shrink: 0;
+      flex-wrap: wrap;
+    }
+
+    .title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .model-name {
+      font-weight: 600;
+      font-size: 15px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .model-select {
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 4px 8px;
+      font-size: 13px;
+      font-weight: 600;
+      max-width: 300px;
+      cursor: pointer;
+    }
+
+    .model-select:disabled { opacity: 0.6; cursor: not-allowed; }
+
+    .controls-wrap {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .badge {
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      flex-shrink: 0;
+    }
+
+    .btn {
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 11px;
+      font-size: 13px;
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease;
+    }
+
+    .btn:hover:not(:disabled) { background: #272d3c; border-color: #3a4258; }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn.active { background: rgba(79, 140, 255, 0.18); border-color: var(--accent); color: #dce8ff; }
+
+    .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+    .btn-primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
+    .btn-danger { background: transparent; border-color: var(--danger); color: var(--danger); }
+    .btn-danger:hover:not(:disabled) { background: rgba(224, 93, 111, 0.12); }
+
+    main {
+      flex: 1;
+      overflow-y: auto;
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .empty {
+      margin: auto;
+      text-align: center;
+      color: var(--muted);
+      max-width: 500px;
+    }
+
+    .empty h2 { color: var(--text); margin: 0 0 8px; font-size: 18px; }
+
+    .msg {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      max-width: 100%;
+    }
+
+    .msg-role {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+
+    .msg.user { align-items: flex-end; }
+
+    .msg.user .bubble {
+      background: var(--user-bg);
+      border: 1px solid #30456f;
+      border-radius: 14px 14px 4px 14px;
+      padding: 10px 14px;
+      max-width: 82%;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
+
+    .msg.assistant .bubble {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 4px 14px 14px 14px;
+      padding: 12px 16px;
+      max-width: 100%;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
+
+    .compare-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 14px;
+      width: 100%;
+    }
+
+    .compare-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 10px 20px;
+      border-bottom: 1px solid var(--border);
+      background: var(--sidebar);
+      align-items: center;
+    }
+
+    .lane-pill {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 4px 8px;
+      font-size: 12px;
+    }
+
+    .lane-pill select, .lane-pill input {
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 3px 6px;
+      font-size: 12px;
+    }
+
+    .lane-pill input { width: 150px; }
+
+    .compare-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      overflow: hidden;
+    }
+
+    .compare-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 12px;
+      background: var(--surface-2);
+      border-bottom: 1px solid var(--border);
+      font-size: 12px;
+    }
+
+    .compare-model {
+      font-weight: 600;
+      color: #a9c7ff;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .compare-meta {
+      color: var(--muted);
+      flex-shrink: 0;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .compare-body {
+      padding: 12px 14px;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
+
+    @media (max-width: 900px) {
+      .compare-grid { grid-template-columns: 1fr; }
+    }
+
+    .markdown > *:first-child { margin-top: 0; }
+    .markdown > *:last-child { margin-bottom: 0; }
+    .markdown p { margin: 0 0 10px; }
+    .markdown h1, .markdown h2, .markdown h3, .markdown h4 { margin: 16px 0 8px; line-height: 1.3; }
+    .markdown h1 { font-size: 1.35em; }
+    .markdown h2 { font-size: 1.18em; }
+    .markdown h3 { font-size: 1.05em; }
+    .markdown ul, .markdown ol { margin: 0 0 10px; padding-left: 22px; }
+    .markdown li + li { margin-top: 4px; }
+    .markdown blockquote {
+      margin: 0 0 10px;
+      padding: 4px 12px;
+      border-left: 3px solid var(--accent);
+      color: var(--muted);
+      background: rgba(79, 140, 255, 0.06);
+      border-radius: 0 6px 6px 0;
+    }
+
+    .markdown code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.9em;
+      background: var(--code-bg);
+      padding: 2px 5px;
+      border-radius: 4px;
+      border: 1px solid var(--border);
+    }
+
+    .code-block {
+      margin: 10px 0;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+      background: var(--code-bg);
+    }
+
+    .code-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 6px 12px;
+      background: var(--surface-2);
+      border-bottom: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+
+    .copy-btn {
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      border-radius: 5px;
+      padding: 2px 8px;
+      font-size: 11px;
+      cursor: pointer;
+    }
+
+    .copy-btn:hover { color: var(--text); border-color: #49536e; }
+    .code-block pre { margin: 0; padding: 12px; overflow-x: auto; }
+    .code-block pre code { border: none; background: transparent; padding: 0; font-size: 13px; line-height: 1.5; white-space: pre; }
+
+    .markdown table { border-collapse: collapse; width: 100%; margin: 10px 0; font-size: 14px; display: block; overflow-x: auto; }
+    .markdown th, .markdown td { border: 1px solid var(--border); padding: 6px 10px; text-align: left; }
+    .markdown th { background: var(--surface-2); }
+    .markdown a { color: var(--accent); }
+
+    .cursor {
+      display: inline-block;
+      width: 8px;
+      height: 15px;
+      background: var(--accent);
+      vertical-align: text-bottom;
+      margin-left: 3px;
+      animation: blink 1s steps(2, start) infinite;
+    }
+
+    @keyframes blink { to { visibility: hidden; } }
+
+    footer {
+      padding: 12px 20px 18px;
+      border-top: 1px solid var(--border);
+      background: var(--bg);
+      flex-shrink: 0;
+    }
+
+    .composer {
+      display: flex;
+      gap: 10px;
+      align-items: flex-end;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px 12px;
+    }
+
+    .composer:focus-within { border-color: var(--accent); }
+    .composer.drag-over { border: 1px dashed var(--accent); background: rgba(79, 140, 255, 0.08); }
+
+    textarea {
+      flex: 1;
+      background: transparent;
+      border: none;
+      color: var(--text);
+      font: inherit;
+      resize: none;
+      outline: none;
+      max-height: 180px;
+      min-height: 24px;
+      line-height: 1.5;
+    }
+
+    .hint {
+      margin-top: 6px;
+      font-size: 12px;
+      color: var(--muted);
+      text-align: right;
+    }
+
+    .queue-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 8px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .queue-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 3px 8px;
+      color: var(--text);
+      max-width: 280px;
+    }
+
+    .queue-pill span {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .queue-rm {
+      background: transparent;
+      border: none;
+      color: var(--muted);
+      cursor: pointer;
+      font-size: 13px;
+      padding: 0 2px;
+    }
+
+    .queue-rm:hover { color: var(--danger); }
+
+    @media (max-width: 760px) {
+      aside { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <aside>
+      <div class="sidebar-head">
+        <button class="btn" id="newChatBtn" type="button">+ New chat</button>
+      </div>
+      <div class="history-list" id="historyList"></div>
+    </aside>
+
+    <div class="app">
+      <div class="app-inner">
+        <header>
+          <div class="title-wrap">
+            <div class="model-name" id="modelName">Loading model...</div>
+            <select class="model-select" id="modelSelect" style="display:none" aria-label="Active model"></select>
+            <span class="badge" id="backendBadge">...</span>
+          </div>
+          <div class="controls-wrap">
+            <button class="btn" id="compareToggleBtn" type="button">Compare: Off</button>
+            <button class="btn" id="streamModeBtn" type="button" style="display:none">Streams: Simultaneous</button>
+            <button class="btn" id="exportBtn" type="button" title="Save & download Markdown">Export .md</button>
+          </div>
+        </header>
+
+        <div class="compare-bar" id="compareBar" style="display:none"></div>
+
+        <main id="messages">
+          <div class="empty" id="emptyState">
+            <h2 id="emptyTitle">Local Chat</h2>
+            <p>Running 100% offline on your machine. Conversations are saved automatically under <code>chats/</code>.</p>
+          </div>
+        </main>
+
+        <footer>
+          <div class="queue-bar" id="attachBar" style="display:none"></div>
+          <div class="queue-bar" id="queueBar" style="display:none"></div>
+          <form class="composer" id="chatForm">
+            <input type="file" id="fileInput" multiple style="display:none" />
+            <button class="btn" id="attachBtn" type="button" title="Attach text file (or drag & drop)">+ File</button>
+            <textarea id="promptInput" rows="1" placeholder="Send a message (or drop files here)..." autofocus></textarea>
+            <button class="btn btn-danger" id="stopBtn" type="button" style="display:none">Stop</button>
+            <button class="btn btn-primary" id="sendBtn" type="submit">Send</button>
+          </form>
+          <div class="hint">Enter to send or queue · Shift+Enter for new line · Drag &amp; drop text files</div>
+        </footer>
+      </div>
+    </div>
+  </div>
+
+  <script type="module">
+    import { Marked } from "/vendor/marked.esm.js";
+    import { formatMathMarkdown } from "/vendor/latex-math.mjs";
+
+    function escapeHtml(str) {
+      return str
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
+
+    const marked = new Marked({
+      gfm: true,
+      breaks: true,
+      renderer: {
+        html({ text }) {
+          return escapeHtml(text);
+        },
+        link({ href, title, tokens }) {
+          const safeHref = /^https?:\/\/|^mailto:/i.test(href || "") ? escapeHtml(href) : "#";
+          const titleAttr = title ? ` title="${escapeHtml(title)}"` : "";
+          const label = this.parser.parseInline(tokens);
+          return `<a href="${safeHref}"${titleAttr} target="_blank" rel="noopener noreferrer">${label}</a>`;
+        },
+        image({ href, text }) {
+          const safeHref = /^https?:\/\/|^mailto:/i.test(href || "") ? escapeHtml(href) : "#";
+          return `<a href="${safeHref}" target="_blank" rel="noopener noreferrer">[image: ${escapeHtml(text || safeHref)}]</a>`;
+        },
+        code({ text, lang }) {
+          const language = escapeHtml(lang || "text");
+          const escaped = escapeHtml(text);
+          return `<div class="code-block"><div class="code-header"><span>${language}</span><button type="button" class="copy-btn">Copy</button></div><pre><code>${escaped}</code></pre></div>`;
+        }
+      }
+    });
+
+    const messagesEl = document.getElementById("messages");
+    const emptyStateEl = document.getElementById("emptyState");
+    const emptyTitleEl = document.getElementById("emptyTitle");
+    const modelNameEl = document.getElementById("modelName");
+    const modelSelect = document.getElementById("modelSelect");
+    const backendBadgeEl = document.getElementById("backendBadge");
+    const compareToggleBtn = document.getElementById("compareToggleBtn");
+    const streamModeBtn = document.getElementById("streamModeBtn");
+    const exportBtn = document.getElementById("exportBtn");
+    const compareBarEl = document.getElementById("compareBar");
+    const attachBarEl = document.getElementById("attachBar");
+    const queueBarEl = document.getElementById("queueBar");
+    const fileInput = document.getElementById("fileInput");
+    const attachBtn = document.getElementById("attachBtn");
+    const historyListEl = document.getElementById("historyList");
+    const promptInput = document.getElementById("promptInput");
+    const chatForm = document.getElementById("chatForm");
+    const sendBtn = document.getElementById("sendBtn");
+    const stopBtn = document.getElementById("stopBtn");
+    const newChatBtn = document.getElementById("newChatBtn");
+
+    const MAX_WEB_FILE_BYTES = 64 * 1024;
+    let currentAbort = null;
+    let isGenerating = false;
+    let activeModelName = "";
+    let assistantLabel = "Assistant";
+    let activeSessionId = null;
+    let availableModels = [];
+    let compareEnabled = false;
+    let compareMode = "simultaneous";
+    let compareLanesCfg = [];
+    let attachedFilesList = [];
+    let queuedPrompts = [];
+    let pausedQueue = false;
+
+    function initDefaultCompareLanes() {
+      if (compareLanesCfg.length >= 2) return;
+      if (availableModels.length >= 2) {
+        compareLanesCfg = availableModels.slice(0, 2).map((m) => ({ kind: "local", name: m.name }));
+      } else if (availableModels.length === 1) {
+        compareLanesCfg = [
+          { kind: "local", name: availableModels[0].name },
+          { kind: "remote", url: "http://127.0.0.1:3456", model: availableModels[0].name, apiKey: "" }
+        ];
+      }
+    }
+
+    function renderCompareBar() {
+      if (!compareEnabled) {
+        compareBarEl.style.display = "none";
+        return;
+      }
+      compareBarEl.style.display = "flex";
+      compareBarEl.innerHTML = "";
+
+      compareLanesCfg.forEach((lane, idx) => {
+        const pill = document.createElement("div");
+        pill.className = "lane-pill";
+
+        const sel = document.createElement("select");
+        for (const m of availableModels) {
+          const opt = document.createElement("option");
+          opt.value = `local:${m.name}`;
+          opt.textContent = m.displayName;
+          if (lane.kind === "local" && lane.name === m.name) opt.selected = true;
+          sel.appendChild(opt);
+        }
+        const remoteOpt = document.createElement("option");
+        remoteOpt.value = "remote";
+        remoteOpt.textContent = "Remote OpenAI URL...";
+        if (lane.kind === "remote") remoteOpt.selected = true;
+        sel.appendChild(remoteOpt);
+
+        sel.addEventListener("change", () => {
+          if (sel.value === "remote") {
+            compareLanesCfg[idx] = { kind: "remote", url: "http://127.0.0.1:3456", model: availableModels[0]?.name || "default", apiKey: "" };
+          } else {
+            compareLanesCfg[idx] = { kind: "local", name: sel.value.slice(6) };
+          }
+          renderCompareBar();
+        });
+        pill.appendChild(sel);
+
+        if (lane.kind === "remote") {
+          const urlIn = document.createElement("input");
+          urlIn.placeholder = "http://host:port/v1";
+          urlIn.value = lane.url || "";
+          urlIn.addEventListener("input", () => { lane.url = urlIn.value; });
+
+          const modelIn = document.createElement("input");
+          modelIn.placeholder = "model id";
+          modelIn.style.width = "110px";
+          modelIn.value = lane.model || "";
+          modelIn.addEventListener("input", () => { lane.model = modelIn.value; });
+
+          const keyIn = document.createElement("input");
+          keyIn.type = "password";
+          keyIn.placeholder = "api key (opt)";
+          keyIn.style.width = "95px";
+          keyIn.value = lane.apiKey || "";
+          keyIn.addEventListener("input", () => { lane.apiKey = keyIn.value; });
+
+          pill.appendChild(urlIn);
+          pill.appendChild(modelIn);
+          pill.appendChild(keyIn);
+        }
+
+        if (compareLanesCfg.length > 2) {
+          const rm = document.createElement("button");
+          rm.type = "button";
+          rm.className = "btn";
+          rm.textContent = "×";
+          rm.style.padding = "2px 6px";
+          rm.addEventListener("click", () => {
+            compareLanesCfg.splice(idx, 1);
+            renderCompareBar();
+          });
+          pill.appendChild(rm);
+        }
+
+        compareBarEl.appendChild(pill);
+      });
+
+      const addBtn = document.createElement("button");
+      addBtn.type = "button";
+      addBtn.className = "btn";
+      addBtn.textContent = "+ Add lane";
+      addBtn.addEventListener("click", () => {
+        compareLanesCfg.push({ kind: "remote", url: "http://127.0.0.1:3456", model: availableModels[0]?.name || "default", apiKey: "" });
+        renderCompareBar();
+      });
+      compareBarEl.appendChild(addBtn);
+    }
+
+    function renderModelSelect() {
+      if (availableModels.length > 1) {
+        modelSelect.innerHTML = "";
+        for (const m of availableModels) {
+          const opt = document.createElement("option");
+          opt.value = m.name;
+          opt.textContent = m.displayName;
+          if (m.name === activeModelName) opt.selected = true;
+          modelSelect.appendChild(opt);
+        }
+        modelNameEl.style.display = compareEnabled ? "block" : "none";
+        modelSelect.style.display = compareEnabled ? "none" : "inline-block";
+      } else {
+        modelSelect.style.display = "none";
+        modelNameEl.style.display = "block";
+      }
+      modelSelect.disabled = isGenerating;
+    }
+
+    function renderAttachBar() {
+      if (attachedFilesList.length === 0) {
+        attachBarEl.style.display = "none";
+        attachBarEl.innerHTML = "";
+        return;
+      }
+      attachBarEl.style.display = "flex";
+      attachBarEl.innerHTML = "";
+      const label = document.createElement("span");
+      label.textContent = `Attached (${attachedFilesList.length}):`;
+      attachBarEl.appendChild(label);
+      attachedFilesList.forEach((f, idx) => {
+        const pill = document.createElement("div");
+        pill.className = "queue-pill";
+        const span = document.createElement("span");
+        span.textContent = `@${f.name}${f.truncated ? " (64KB cap)" : ""}`;
+        const rm = document.createElement("button");
+        rm.type = "button";
+        rm.className = "queue-rm";
+        rm.textContent = "×";
+        rm.addEventListener("click", () => {
+          attachedFilesList.splice(idx, 1);
+          renderAttachBar();
+        });
+        pill.appendChild(span);
+        pill.appendChild(rm);
+        attachBarEl.appendChild(pill);
+      });
+    }
+
+    async function handleAddedFiles(fileList) {
+      for (const file of Array.from(fileList || [])) {
+        if (!file || attachedFilesList.some((x) => x.name === file.name && x.bytes === file.size)) continue;
+        const slice = file.slice(0, MAX_WEB_FILE_BYTES);
+        const buf = new Uint8Array(await slice.arrayBuffer());
+        if (buf.includes(0)) {
+          addMessage("assistant", `> Skipped binary file \`${file.name}\`.`);
+          continue;
+        }
+        const content = new TextDecoder("utf-8", { fatal: false }).decode(buf);
+        attachedFilesList.push({
+          name: file.name,
+          content,
+          bytes: file.size,
+          truncated: file.size > MAX_WEB_FILE_BYTES
+        });
+      }
+      renderAttachBar();
+      promptInput.focus();
+    }
+
+    attachBtn.addEventListener("click", () => fileInput.click());
+    fileInput.addEventListener("change", () => {
+      if (fileInput.files?.length) void handleAddedFiles(fileInput.files);
+      fileInput.value = "";
+    });
+
+    window.addEventListener("dragover", (e) => {
+      if (e.dataTransfer?.types?.includes("Files")) {
+        e.preventDefault();
+        chatForm.classList.add("drag-over");
+      }
+    });
+    window.addEventListener("dragleave", (e) => {
+      if (e.relatedTarget === null) chatForm.classList.remove("drag-over");
+    });
+    window.addEventListener("drop", (e) => {
+      if (!e.dataTransfer?.files?.length) return;
+      e.preventDefault();
+      chatForm.classList.remove("drag-over");
+      void handleAddedFiles(e.dataTransfer.files);
+    });
+
+    function renderQueueBar() {
+      if (queuedPrompts.length === 0) {
+        queueBarEl.style.display = "none";
+        queueBarEl.innerHTML = "";
+        return;
+      }
+      queueBarEl.style.display = "flex";
+      queueBarEl.innerHTML = "";
+      const label = document.createElement("span");
+      label.textContent = `Queued (${queuedPrompts.length}):`;
+      queueBarEl.appendChild(label);
+
+      queuedPrompts.forEach((q, idx) => {
+        const preview = typeof q === "string" ? q : q.displayText;
+        const pill = document.createElement("div");
+        pill.className = "queue-pill";
+        const span = document.createElement("span");
+        span.textContent = `${idx + 1}. ${preview.replace(/\s+/g, " ")}`;
+        span.title = preview;
+        const rm = document.createElement("button");
+        rm.type = "button";
+        rm.className = "queue-rm";
+        rm.textContent = "×";
+        rm.title = "Remove from queue";
+        rm.addEventListener("click", () => {
+          queuedPrompts.splice(idx, 1);
+          if (queuedPrompts.length === 0) pausedQueue = false;
+          renderQueueBar();
+        });
+        pill.appendChild(span);
+        pill.appendChild(rm);
+        queueBarEl.appendChild(pill);
+      });
+
+      if (pausedQueue && !isGenerating) {
+        const resumeBtn = document.createElement("button");
+        resumeBtn.type = "button";
+        resumeBtn.className = "btn";
+        resumeBtn.style.padding = "2px 8px";
+        resumeBtn.textContent = "Run next";
+        resumeBtn.addEventListener("click", () => {
+          pausedQueue = false;
+          const next = queuedPrompts.shift();
+          renderQueueBar();
+          if (next) void submitPromptText(next);
+        });
+        const clearBtn = document.createElement("button");
+        clearBtn.type = "button";
+        clearBtn.className = "btn";
+        clearBtn.style.padding = "2px 8px";
+        clearBtn.textContent = "Clear";
+        clearBtn.addEventListener("click", () => {
+          queuedPrompts = [];
+          pausedQueue = false;
+          renderQueueBar();
+        });
+        queueBarEl.appendChild(resumeBtn);
+        queueBarEl.appendChild(clearBtn);
+      }
+    }
+
+    function updateCompareButtons() {
+      compareToggleBtn.style.display = "inline-block";
+      streamModeBtn.style.display = compareEnabled ? "inline-block" : "none";
+      compareToggleBtn.classList.toggle("active", compareEnabled);
+      compareToggleBtn.textContent = compareEnabled ? "Compare: On" : "Compare: Off";
+      streamModeBtn.textContent = compareMode === "simultaneous" ? "Streams: Simultaneous" : "Streams: Sequential";
+      promptInput.placeholder = compareEnabled
+        ? `Cross-stream across ${compareLanesCfg.length} targets (${compareMode})...`
+        : `Message ${assistantLabel}...`;
+      renderModelSelect();
+      renderCompareBar();
+    }
+
+    async function loadInfo() {
+      try {
+        const res = await fetch("/api/info");
+        const info = await res.json();
+        activeModelName = info.model || "";
+        assistantLabel = info.displayName || info.model || "Assistant";
+        activeSessionId = info.activeSessionId || null;
+        availableModels = info.availableModels || [];
+        initDefaultCompareLanes();
+        modelNameEl.textContent = info.model;
+        backendBadgeEl.textContent = info.backend;
+        emptyTitleEl.textContent = assistantLabel;
+        document.title = `${info.model} · Local Chat`;
+        updateCompareButtons();
+      } catch {
+        modelNameEl.textContent = "Local Chat";
+        backendBadgeEl.textContent = "offline";
+      }
+    }
+
+    async function refreshHistory() {
+      try {
+        const res = await fetch("/api/chats");
+        const data = await res.json();
+        historyListEl.innerHTML = "";
+        for (const item of data.sessions || []) {
+          const row = document.createElement("div");
+          row.className = `history-item${item.id === activeSessionId ? " active" : ""}`;
+          row.dataset.id = item.id;
+
+          const title = document.createElement("span");
+          title.className = "history-title";
+          title.textContent = item.title || item.id;
+
+          const del = document.createElement("button");
+          del.type = "button";
+          del.className = "del-btn";
+          del.title = "Delete chat";
+          del.textContent = "×";
+
+          row.appendChild(title);
+          row.appendChild(del);
+          historyListEl.appendChild(row);
+        }
+      } catch {
+        // Ignore transient fetch errors
+      }
+    }
+
+    function autoResize() {
+      promptInput.style.height = "auto";
+      promptInput.style.height = Math.min(promptInput.scrollHeight, 180) + "px";
+    }
+
+    function scrollToBottomIfNear() {
+      const dist = messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight;
+      if (dist < 120) messagesEl.scrollTop = messagesEl.scrollHeight;
+    }
+
+    function addMessage(role, initialText = "") {
+      if (emptyStateEl) emptyStateEl.style.display = "none";
+      const wrap = document.createElement("div");
+      wrap.className = `msg ${role}`;
+
+      const label = document.createElement("div");
+      label.className = "msg-role";
+      label.textContent = role === "user" ? "You" : assistantLabel;
+
+      const bubble = document.createElement("div");
+      bubble.className = role === "assistant" ? "bubble markdown" : "bubble";
+      if (role === "user") {
+        bubble.textContent = initialText;
+      } else {
+        renderMarkdown(bubble, initialText, false);
+      }
+
+      wrap.appendChild(label);
+      wrap.appendChild(bubble);
+      messagesEl.appendChild(wrap);
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+      return bubble;
+    }
+
+    function addCompareBlock(lanes) {
+      if (emptyStateEl) emptyStateEl.style.display = "none";
+      const grid = document.createElement("div");
+      grid.className = "compare-grid";
+
+      const refs = lanes.map((lane) => {
+        const card = document.createElement("div");
+        card.className = "compare-card";
+
+        const head = document.createElement("div");
+        head.className = "compare-head";
+
+        const title = document.createElement("span");
+        title.className = "compare-model";
+        title.textContent = lane.model;
+
+        const meta = document.createElement("span");
+        meta.className = "compare-meta";
+        meta.textContent = lane.meta || "waiting";
+
+        const body = document.createElement("div");
+        body.className = "compare-body markdown";
+        renderMarkdown(body, lane.text || "", Boolean(lane.streaming));
+
+        head.appendChild(title);
+        head.appendChild(meta);
+        card.appendChild(head);
+        card.appendChild(body);
+        grid.appendChild(card);
+        return { meta, body, text: lane.text || "" };
+      });
+
+      messagesEl.appendChild(grid);
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+      return refs;
+    }
+
+    function renderMarkdown(el, text, streaming) {
+      el.innerHTML = marked.parse(formatMathMarkdown(text || "")) + (streaming ? '<span class="cursor"></span>' : "");
+      scrollToBottomIfNear();
+    }
+
+    function setGenerating(active) {
+      isGenerating = active;
+      sendBtn.textContent = active ? "Queue" : "Send";
+      stopBtn.style.display = active ? "inline-block" : "none";
+      newChatBtn.disabled = active;
+      compareToggleBtn.disabled = active;
+      streamModeBtn.disabled = active;
+      modelSelect.disabled = active;
+    }
+
+    modelSelect.addEventListener("change", async () => {
+      const chosen = modelSelect.value;
+      if (!chosen || isGenerating || chosen === activeModelName) return;
+      modelSelect.disabled = true;
+      backendBadgeEl.textContent = "loading";
+      try {
+        const res = await fetch("/api/model", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ model: chosen })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        activeModelName = data.model;
+        assistantLabel = data.displayName || data.model;
+        if (data.activeSessionId && data.activeSessionId !== activeSessionId) {
+          activeSessionId = data.activeSessionId;
+          clearMessagesToEmpty();
+        }
+        modelNameEl.textContent = data.model;
+        backendBadgeEl.textContent = data.backend;
+        emptyTitleEl.textContent = assistantLabel;
+        document.title = `${data.model} · Local Chat`;
+        updateCompareButtons();
+        await refreshHistory();
+      } catch (err) {
+        modelSelect.value = activeModelName;
+        addMessage("assistant", `> **Error switching model:** ${err.message}`);
+        await loadInfo();
+      } finally {
+        modelSelect.disabled = isGenerating;
+        promptInput.focus();
+      }
+    });
+
+    function clearMessagesToEmpty() {
+      messagesEl.innerHTML = "";
+      messagesEl.appendChild(emptyStateEl);
+      emptyStateEl.style.display = "block";
+    }
+
+    compareToggleBtn.addEventListener("click", () => {
+      compareEnabled = !compareEnabled;
+      updateCompareButtons();
+      promptInput.focus();
+    });
+
+    streamModeBtn.addEventListener("click", () => {
+      compareMode = compareMode === "simultaneous" ? "sequential" : "simultaneous";
+      updateCompareButtons();
+      promptInput.focus();
+    });
+
+    exportBtn.addEventListener("click", () => {
+      window.location.href = "/api/export?save=1";
+    });
+
+    historyListEl.addEventListener("click", async (e) => {
+      if (isGenerating) return;
+      const row = e.target.closest(".history-item");
+      if (!row) return;
+      const id = row.dataset.id;
+      if (e.target.closest(".del-btn")) {
+        const res = await fetch(`/api/chats/${encodeURIComponent(id)}`, { method: "DELETE" });
+        const data = await res.json();
+        if (activeSessionId === id) {
+          activeSessionId = data.activeSessionId;
+          clearMessagesToEmpty();
+        }
+        await refreshHistory();
+        return;
+      }
+
+      const res = await fetch(`/api/chats/${encodeURIComponent(id)}`);
+      if (!res.ok) return;
+      const data = await res.json();
+      activeSessionId = data.session.id;
+      if (data.activeModel && data.activeModel !== activeModelName) {
+        activeModelName = data.activeModel;
+        assistantLabel = data.displayName || data.activeModel;
+        modelNameEl.textContent = data.activeModel;
+        emptyTitleEl.textContent = assistantLabel;
+        document.title = `${data.activeModel} · Local Chat`;
+        updateCompareButtons();
+      }
+      messagesEl.innerHTML = "";
+      const msgs = data.session.messages || [];
+      if (msgs.length === 0) {
+        clearMessagesToEmpty();
+      } else {
+        for (const msg of msgs) {
+          if (msg.role === "compare") {
+            addCompareBlock((msg.results || []).map((r) => ({
+              model: r.model,
+              meta: `${r.tokens} tok · ${r.tokPerSec} tok/s · ${r.elapsedSec}s${r.stopped ? " (stopped)" : ""}`,
+              text: r.text,
+              streaming: false
+            })));
+          } else {
+            addMessage(msg.role, (msg.text || "") + (msg.stopped ? "\n\n_(stopped)_" : ""));
+          }
+        }
+      }
+      await refreshHistory();
+      promptInput.focus();
+    });
+
+    messagesEl.addEventListener("click", async (e) => {
+      const btn = e.target.closest(".copy-btn");
+      if (!btn) return;
+      const code = btn.closest(".code-block")?.querySelector("pre code")?.textContent || "";
+      await navigator.clipboard.writeText(code);
+      btn.textContent = "Copied";
+      setTimeout(() => { btn.textContent = "Copy"; }, 1200);
+    });
+
+    promptInput.addEventListener("input", autoResize);
+    promptInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        chatForm.requestSubmit();
+      }
+    });
+
+    stopBtn.addEventListener("click", () => {
+      if (queuedPrompts.length > 0) pausedQueue = true;
+      renderQueueBar();
+      if (currentAbort) currentAbort.abort();
+    });
+
+    newChatBtn.addEventListener("click", async () => {
+      const res = await fetch("/api/reset", { method: "POST" });
+      const data = await res.json();
+      activeSessionId = data.id || null;
+      clearMessagesToEmpty();
+      await refreshHistory();
+      promptInput.focus();
+    });
+
+    async function readSse(res, onEvent) {
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const events = buffer.split("\n\n");
+        buffer = events.pop() || "";
+        for (const evt of events) {
+          const line = evt.split("\n").find((l) => l.startsWith("data: "));
+          if (!line) continue;
+          onEvent(JSON.parse(line.slice(6)));
+        }
+      }
+    }
+
+    async function submitPromptText(item) {
+      const displayText = typeof item === "string" ? item : item.displayText;
+      const fullPrompt = typeof item === "string" ? item : item.fullPrompt;
+      pausedQueue = false;
+      addMessage("user", displayText);
+
+      const controller = new AbortController();
+      currentAbort = controller;
+      setGenerating(true);
+
+      if (compareEnabled && compareLanesCfg.length >= 2) {
+        const refs = addCompareBlock(compareLanesCfg.map((lane, idx) => ({
+          model: lane.kind === "remote" ? `${lane.model || "remote"} (remote)` : lane.name.replace(/\.gguf$/i, ""),
+          meta: compareMode === "sequential" && idx > 0 ? "queued" : "starting...",
+          text: "",
+          streaming: idx === 0 || compareMode === "simultaneous"
+        })));
+
+        try {
+          const res = await fetch("/api/compare", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              message: fullPrompt,
+              mode: compareMode,
+              targets: compareLanesCfg.map((l) => l.kind === "remote" ? { url: l.url, model: l.model, apiKey: l.apiKey } : { name: l.name })
+            }),
+            signal: controller.signal
+          });
+          if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            throw new Error(err.error || `HTTP ${res.status}`);
+          }
+          await readSse(res, (payload) => {
+            if (typeof payload.lane !== "number") return;
+            const laneRef = refs[payload.lane];
+            if (!laneRef) return;
+            if (payload.status === "loading") {
+              laneRef.meta.textContent = "loading model...";
+            } else if (payload.status === "streaming") {
+              laneRef.meta.textContent = "streaming...";
+              renderMarkdown(laneRef.body, laneRef.text, true);
+            } else if (payload.token) {
+              laneRef.text += payload.token;
+              renderMarkdown(laneRef.body, laneRef.text, true);
+            } else if (payload.error) {
+              laneRef.text += `\n\n> **Error:** ${payload.error}`;
+              renderMarkdown(laneRef.body, laneRef.text, false);
+            } else if (payload.done) {
+              laneRef.meta.textContent = `${payload.tokens} tok · ${payload.tokPerSec} tok/s · ${payload.elapsedSec}s`;
+              renderMarkdown(laneRef.body, laneRef.text || "_(stopped)_", false);
+            }
+          });
+        } catch (err) {
+          if (err.name !== "AbortError") {
+            for (const laneRef of refs) {
+              laneRef.text += `\n\n> **Error:** ${err.message}`;
+              renderMarkdown(laneRef.body, laneRef.text, false);
+            }
+          }
+        } finally {
+          for (const laneRef of refs) {
+            renderMarkdown(laneRef.body, laneRef.text || "_(stopped)_", false);
+          }
+          currentAbort = null;
+          setGenerating(false);
+          await refreshHistory();
+          if (!pausedQueue && queuedPrompts.length > 0) {
+            const next = queuedPrompts.shift();
+            renderQueueBar();
+            if (next) void submitPromptText(next);
+          } else {
+            renderQueueBar();
+          }
+          promptInput.focus();
+        }
+        return;
+      }
+
+      const assistantBubble = addMessage("assistant");
+      renderMarkdown(assistantBubble, "", true);
+      let fullText = "";
+
+      try {
+        const res = await fetch("/api/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ message: fullPrompt, sessionId: activeSessionId }),
+          signal: controller.signal
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err.error || `HTTP ${res.status}`);
+        }
+        await readSse(res, (payload) => {
+          if (payload.token) {
+            fullText += payload.token;
+            renderMarkdown(assistantBubble, fullText, true);
+          } else if (payload.error) {
+            throw new Error(payload.error);
+          }
+        });
+      } catch (err) {
+        if (err.name !== "AbortError") {
+          fullText += `\n\n> **Error:** ${err.message}`;
+        }
+      } finally {
+        renderMarkdown(assistantBubble, fullText || "_(stopped)_", false);
+        currentAbort = null;
+        setGenerating(false);
+        await refreshHistory();
+        if (!pausedQueue && queuedPrompts.length > 0) {
+          const next = queuedPrompts.shift();
+          renderQueueBar();
+          if (next) void submitPromptText(next);
+        } else {
+          renderQueueBar();
+        }
+        promptInput.focus();
+      }
+    }
+
+    chatForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const rawText = promptInput.value.trim();
+      const files = attachedFilesList.splice(0, attachedFilesList.length);
+      renderAttachBar();
+      if (!rawText && files.length === 0) return;
+
+      promptInput.value = "";
+      autoResize();
+
+      const basePrompt = rawText || "Explain the attached file(s).";
+      const fileTags = files.map((f) => `@${f.name}`).join(" ");
+      const displayText = files.length > 0 ? `${basePrompt}  [${fileTags}]` : basePrompt;
+      const fullPrompt = files.length > 0
+        ? `${basePrompt}\n\n${files.map((f) => `<file path="${f.name}"${f.truncated ? ` (truncated to ${MAX_WEB_FILE_BYTES} of ${f.bytes} bytes)` : ""}>\n${f.content}\n</file>`).join("\n\n")}`
+        : basePrompt;
+
+      const payload = { displayText, fullPrompt };
+      if (isGenerating) {
+        pausedQueue = false;
+        queuedPrompts.push(payload);
+        renderQueueBar();
+        promptInput.focus();
+        return;
+      }
+
+      await submitPromptText(payload);
+    });
+
+    await loadInfo();
+    await refreshHistory();
+  </script>
+</body>
+</html>
