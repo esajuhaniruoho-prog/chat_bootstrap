@@ -1,0 +1,29 @@
+{
+  "name": "mac2-chat",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Unified cross-platform + Apple-Silicon-native chat workbench (Ink TUI + offline Web UI + OpenAI API) over MLX, Apple Foundation Models (on-device & PCC), OpenAI/Ollama/convey brains, and optional local GGUFs.",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "setup": "node setup.mjs",
+    "test": "node tests/run.mjs",
+    "check": "node chat.mjs --check",
+    "chat": "node chat.mjs",
+    "chat:cpu": "node chat.mjs --cpu",
+    "chat:resume": "node chat.mjs --resume",
+    "chat:compare": "node chat.mjs --compare",
+    "chat-ui": "node server.mjs --open",
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "ink": "8.0.0",
+    "marked": "^18.4.1",
+    "react": "19.3.1"
+  },
+  "optionalDependencies": {
+    "node-llama-cpp": "^3.22.4"
+  }
+}

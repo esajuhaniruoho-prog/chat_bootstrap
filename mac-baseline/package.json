@@ -1,0 +1,28 @@
+{
+  "name": "convey-chat",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "description": "Perfect chat (Ink TUI + offline Web UI) over every convey brain: notes #tag brains (#pcc, #mlx, #gemma, \u2026), Mini MLX, FreeLLMAPI gateway. No local weights needed.",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "chat": "node chat.mjs",
+    "chat:cpu": "node chat.mjs --cpu",
+    "chat:resume": "node chat.mjs --resume",
+    "chat-ui": "node server.mjs --open",
+    "start": "node server.mjs",
+    "test": "node tests/run.mjs",
+    "check": "node chat.mjs --check",
+    "chat:compare": "node chat.mjs --compare"
+  },
+  "dependencies": {
+    "ink": "8.0.0",
+    "marked": "^18.4.1",
+    "react": "19.3.1"
+  },
+  "optionalDependencies": {
+    "node-llama-cpp": "^3.22.4"
+  }
+}

@@ -1,0 +1,613 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>mac2 Chat</title>
+<style>
+  :root { --bg:#0f1115; --panel:#161a21; --line:#262c36; --fg:#e6e8ec; --mut:#8a93a3; --acc:#5fb3ff; --you:#3fb950; --err:#ff6b6b; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background:var(--bg); color:var(--fg); height:100vh; display:flex; }
+  aside { width:260px; background:var(--panel); border-right:1px solid var(--line); display:flex; flex-direction:column; }
+  aside button.new { margin:12px; }
+  #chats { overflow:auto; flex:1; }
+  .chatItem { padding:8px 12px; cursor:pointer; display:flex; gap:6px; border-bottom:1px solid var(--line); font-size:13px; }
+  .chatItem:hover, .chatItem.active { background:#1e2430; }
+  .chatItem span { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .chatItem .del { color:var(--mut); background:none; border:0; cursor:pointer; padding:0 4px; }
+  main { flex:1; display:flex; flex-direction:column; min-width:0; }
+  header { padding:10px 16px; border-bottom:1px solid var(--line); display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  header h1 { font-size:15px; margin:0 8px 0 0; }
+  select, input[type=number], button, textarea { background:#1d222b; color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:6px 10px; font:inherit; }
+  button { cursor:pointer; } button:hover { border-color:var(--acc); }
+  button.primary { background:var(--acc); color:#06121f; border-color:var(--acc); font-weight:600; }
+  #log { flex:1; overflow:auto; padding:16px 20px; }
+  .turn { margin:0 0 18px; padding-left:12px; border-left:3px solid var(--line); overflow-wrap:anywhere; word-break:break-word; position:relative; }
+  .turn.you { border-color:var(--you); } .turn.bot { border-color:var(--acc); }
+  .who { font-weight:600; font-size:13px; color:var(--mut); margin-bottom:4px; }
+  .who b { color:var(--fg); } .stats { color:var(--mut); font-size:12px; font-weight:400; }
+  .chip { display:inline-block; white-space:pre-wrap; background:#22303f; border-radius:8px; padding:3px 8px; margin:3px 4px 3px 0; font-size:12px; }
+  .chip button { background:none; border:0; color:var(--mut); padding:0 0 0 4px; }
+  .md pre { background:#0b0d11; border:1px solid var(--line); border-radius:6px; padding:10px; overflow:auto; position:relative; }
+  .md pre button.copy { position:absolute; top:6px; right:6px; font-size:11px; padding:2px 6px; }
+  .md code { background:#0b0d11; padding:1px 4px; border-radius:4px; }
+  .md table { border-collapse:collapse; } .md td, .md th { border:1px solid var(--line); padding:4px 8px; }
+  .md blockquote { color:var(--mut); border-left:3px solid var(--line); margin:0; padding-left:10px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(320px, 1fr)); gap:12px; margin-bottom:16px; }
+  .lane { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:10px; max-height:520px; overflow:auto; position:relative; overflow-wrap:anywhere; word-break:break-word; }
+  .lane.err { border-color:var(--err); } .lane .who { position:sticky; top:-10px; background:var(--panel); padding-top:4px; }
+  .err { color:var(--err); }
+  footer { border-top:1px solid var(--line); padding:10px 16px; }
+  #compareBar { display:none; margin-bottom:8px; gap:6px; flex-wrap:wrap; align-items:center; font-size:13px; }
+  #compareBar.on { display:flex; }
+  #queueBar { display:none; margin-bottom:8px; font-size:13px; color:#d6a8ff; gap:6px; flex-wrap:wrap; align-items:center; }
+  #queueBar.on { display:flex; }
+  #attachBar { margin-bottom:6px; }
+  .row { display:flex; gap:8px; align-items:flex-end; }
+  textarea { flex:1; resize:vertical; min-height:56px; max-height:40vh; }
+  #drop { position:fixed; inset:0; background:rgba(95,179,255,.15); border:3px dashed var(--acc); display:none; align-items:center; justify-content:center; font-size:22px; z-index:9; }
+  #statsBar { color:var(--mut); font-size:12px; margin-top:6px; display:flex; gap:12px; flex-wrap:wrap; }
+  #statsBar .cmp { color:#ffcb6b; font-weight:600; }
+  .md .math { font-family:"STIX Two Math","Cambria Math",serif; color:#9fd3ff; white-space:pre-wrap; }
+  .msg-copy, .msg-copy-btn { position:absolute; top:0; right:0; font-size:11px; padding:1px 6px; opacity:0; }
+  .turn:hover .msg-copy, .lane:hover .msg-copy { opacity:1; }
+  dialog { background:var(--panel); color:var(--fg); border:1px solid var(--line); border-radius:10px; width:min(720px,92vw); }
+  dialog::backdrop { background:rgba(0,0,0,.55); } dialog textarea { width:100%; min-height:220px; }
+  dialog .picks label { display:flex; gap:8px; padding:3px 0; align-items:center; } dialog .picks { max-height:50vh; overflow:auto; }
+</style>
+</head>
+<body>
+<aside>
+  <button class="new primary" id="newChat">+ New chat</button>
+  <div id="chats"></div>
+</aside>
+<main>
+  <header>
+    <h1 id="title">mac2 Chat</h1>
+    <label>Brain <select id="modelSelect"></select></label>
+    <label>System <select id="systemSelect"></select></label>
+    <label>Temp <select id="tempSelect"></select></label>
+    <button id="cmpToggle">Compare</button>
+    <button id="comparePick" title="pick specific brains side by side">Compare…</button>
+    <button id="export">Export .md</button>
+  </header>
+  <div id="log"></div>
+  <footer>
+    <div id="compareBar">
+      <b>Lanes:</b><span id="lanes"></span>
+      <select id="laneAdd"><option value="">+ add lane…</option></select>
+      <button id="combine" title="merge the last compare into one answer">⊕ Combine</button>
+      <label title="/compcomb: combine every compare automatically"><input type="checkbox" id="autoCombine"> auto-combine</label>
+      <button id="laneRemote" title="add an OpenAI-compatible URL">+ remote URL</button>
+      <label><input type="radio" name="mode" value="auto" checked> Auto</label>
+      <label><input type="radio" name="mode" value="simultaneous"> Simultaneous</label>
+      <label><input type="radio" name="mode" value="sequential"> Sequential</label>
+    </div>
+    <div id="queueBar"></div>
+    <div id="attachBar"></div>
+    <div id="slash" style="display:none;background:#161a21;border:1px solid #5fb3ff;border-radius:6px;margin-bottom:6px;padding:4px 0;font-size:13px"></div>
+    <div class="row">
+      <button id="attachBtn" title="Attach text files">+ File</button>
+      <input type="file" id="file" multiple hidden>
+      <textarea id="input" placeholder="Message… (Enter send, Shift+Enter newline)"></textarea>
+      <button id="send" class="primary">Send</button>
+      <button id="stop" hidden>Stop</button>
+    </div>
+    <div id="statsBar"></div>
+  </footer>
+</main>
+<div id="drop">Drop text files to attach</div>
+<dialog id="sysDlg"><form method="dialog">
+  <h3 style="margin-top:0">System prompt</h3>
+  <textarea id="sysText"></textarea>
+  <p style="display:flex;gap:8px;align-items:center"><input id="sysName" placeholder="save as preset (optional name)" style="flex:1;background:#1d222b;color:inherit;border:1px solid #262c36;border-radius:6px;padding:6px">
+  <button value="cancel">Cancel</button><button id="sysApply" value="ok" class="primary">Apply</button></p></form></dialog>
+<dialog id="cmpDlg"><form method="dialog">
+  <h3 style="margin-top:0">Compare — tick the brains to put side by side</h3>
+  <input id="cmpFilter" placeholder="filter… (mlx, apple-fm, qwen, gw:)" style="width:100%;margin-bottom:6px;background:#1d222b;color:inherit;border:1px solid #262c36;border-radius:6px;padding:6px">
+  <div class="picks" id="cmpPicks"></div>
+  <p style="text-align:right"><button value="cancel">Cancel</button> <button id="cmpStart" value="ok" class="primary">Compare these</button></p></form></dialog>
+<script type="module">
+import { marked } from "/vendor/marked.esm.js";
+import { formatMathMarkdown, MATH_MARK } from "/vendor/latex-math.mjs";
+
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const safeHref = (h) => /^(https?:|mailto:)/i.test(h || "") ? h : "#";
+marked.use({ gfm: true, breaks: true, renderer: {
+  html(t) { return esc(t.text ?? t.raw ?? ""); },
+  codespan(t) { const raw = t.text ?? ""; return raw.startsWith(MATH_MARK) ? `<span class="math">${raw.slice(1)}</span>` : `<code>${raw}</code>`; },
+  link(t) { return `<a href="${esc(safeHref(t.href))}" target="_blank" rel="noopener noreferrer">${this.parser.parseInline(t.tokens)}</a>`; },
+  image(t) { return safeHref(t.href) === "#" ? esc(t.text || "") : `<img src="${esc(t.href)}" alt="${esc(t.text || "")}" style="max-width:100%">`; },
+}});
+const md = (s) => marked.parse(formatMathMarkdown(s || ""));
+const $ = (id) => document.getElementById(id);
+const log = $("log"), input = $("input");
+let history = [], histI = -1, live = { tokens: 0, t0: 0 };
+const TEMP_LIST = [0, 0.2, 0.4, 0.6, 0.8, 1, 1.2, 1.5];
+$("tempSelect").innerHTML = TEMP_LIST.map((t) => `<option value="${t}">${t}</option>`).join("");
+
+let info = null, streaming = null, queue = [], paused = false, attached = [], compareOn = false, lanes = [];
+
+const hsl = (hue, s, l) => {
+  s /= 100; l /= 100;
+  const k = (n) => (n + hue / 30) % 12, a = s * Math.min(l, 1 - l);
+  const f = (n) => Math.round(255 * (l - a * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1)))).toString(16).padStart(2, "0");
+  return `#${f(0)}${f(8)}${f(4)}`;
+};
+const PAL = Array.from({ length: 12 }, (_, i) => hsl(175 + (i / 11) * 165, 62, 72));
+function laneColor(name = "") {
+  let h = 0;
+  const tag = (/\((#?[\w:./|-]+)\)\s*$/.exec(name)?.[1] || name.split(" ")[0]);
+  for (const c of tag) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return PAL[h % PAL.length];
+}
+
+function renderStats(extra = "") {
+  if (!info) return;
+  const cmp = compareOn ? `<span class="cmp">${$("autoCombine")?.checked ? "⚖⊕ COMPCOMB" : "⚖ COMPARE"} ${esc(lanes.join(" ⇆ ") || "defaults")}</span>` : `<span>${esc(info.model)}</span>`;
+  const el = (live.t0 ? ((performance.now() - live.t0) / 1000).toFixed(1) : "0") + "s";
+  const ctx = `${info.contextUsed ?? 0}/${info.contextSize ?? 0} ctx`;
+  $("statsBar").innerHTML = `${cmp}<span>${live.tokens} tok</span><span>${streaming ? (live.tokens ? (live.tokens / Math.max(0.05, (performance.now() - live.t0) / 1000)).toFixed(1) : "…") : "0.0"} tok/s</span>`
+    + `<span>${ctx}</span><span>t=${info.temperature}</span><span>${streaming ? el : ""}</span>${queue.length ? `<span>queued ${queue.length}</span>` : ""}<span>${extra}</span>`;
+}
+setInterval(() => { if (streaming) renderStats(live.tokens ? "" : "waiting for first token…"); }, 250);
+
+function addMsgCopy(el, text) {
+  if (el.querySelector(":scope > .msg-copy")) return;
+  const b = document.createElement("button");
+  b.className = "msg-copy msg-copy-btn";
+  b.textContent = "Copy";
+  b.onclick = () => {
+    navigator.clipboard.writeText(typeof text === "function" ? text() : text);
+    b.textContent = "Copied";
+    setTimeout(() => (b.textContent = "Copy"), 1200);
+  };
+  el.prepend(b);
+}
+function addCopyButtons(el) {
+  el.querySelectorAll("pre").forEach((pre) => {
+    if (pre.querySelector("button.copy")) return;
+    const b = document.createElement("button");
+    b.className = "copy";
+    b.textContent = "Copy";
+    b.onclick = () => {
+      navigator.clipboard.writeText(pre.querySelector("code")?.innerText || pre.innerText);
+      b.textContent = "Copied";
+      setTimeout(() => (b.textContent = "Copy"), 1200);
+    };
+    pre.appendChild(b);
+  });
+}
+const scroll = () => { if (log.scrollHeight - log.scrollTop - log.clientHeight < 200) log.scrollTop = log.scrollHeight; };
+function youTurn(text, files) {
+  const d = document.createElement("div");
+  d.className = "turn you";
+  d.innerHTML = `<div class="who"><b>You</b> ${(files || []).map((f) => `<span class="chip">@${esc(f)}</span>`).join("")}</div><div class="md">${md(text)}</div>`;
+  log.appendChild(d);
+  addMsgCopy(d, text);
+  log.scrollTop = log.scrollHeight;
+}
+function botTurn(name) {
+  const d = document.createElement("div");
+  d.className = "turn bot";
+  d.innerHTML = `<div class="who"><b>${esc(name)}</b> <span class="stats"></span></div><div class="md"></div>`;
+  log.appendChild(d);
+  return d;
+}
+const statLine = (s) => s ? `${s.route ? "→ " + esc(s.route) + " · " : ""}${s.tokens ?? 0} tok · ${s.tokPerSec ?? 0} tok/s · ${s.elapsedSec ?? 0}s${s.stopped ? " · stopped" : ""}` : "";
+function compareGrid(results) {
+  const g = document.createElement("div");
+  g.className = "grid";
+  log.appendChild(g);
+  return (results || []).map((r) => laneBox(g, r.model, r));
+}
+function laneBox(grid, name, r) {
+  const d = document.createElement("div");
+  d.className = "lane" + (r?.error ? " err" : "");
+  if (!r?.error) d.style.borderLeft = `4px solid ${laneColor(name)}`;
+  d.innerHTML = `<div class="who"><b style="color:${laneColor(name)}">${esc(name)}</b> <span class="stats">${r ? statLine(r) : "…"}</span></div><div class="md">${r ? (r.error ? `<span class="err">${esc(r.error)}</span>` : md(r.text)) : ""}</div>`;
+  grid.appendChild(d);
+  addCopyButtons(d);
+  addMsgCopy(d, () => d._text ?? r?.text ?? "");
+  return d;
+}
+
+async function api(p, opt = {}) {
+  const r = await fetch(p, { headers: { "Content-Type": "application/json" }, ...opt, body: opt.body ? JSON.stringify(opt.body) : undefined });
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
+  return r.json();
+}
+function applyInfo(i) {
+  info = i;
+  history = i.promptHistory || history;
+  histI = -1;
+  const tsel = $("tempSelect");
+  if (![...tsel.options].some((o) => +o.value === i.temperature)) tsel.insertAdjacentHTML("beforeend", `<option>${i.temperature}</option>`);
+  tsel.value = String(i.temperature);
+  const presets = i.presets || {};
+  const cur = Object.entries(presets).find(([, v]) => v === i.systemPrompt)?.[0];
+  $("systemSelect").innerHTML = `<option value="__cur" ${cur ? "" : "selected"}>● Current${cur ? "" : " (custom)"}</option>`
+    + Object.keys(presets).map((k) => `<option value="${esc(k)}" ${k === cur ? "selected" : ""}>${esc(k)}</option>`).join("")
+    + `<option value="__edit">✎ Edit / custom…</option>`;
+  $("systemSelect").title = i.systemPrompt;
+  renderStats();
+
+  const sel = $("modelSelect");
+  sel.innerHTML = i.brains.map((b) => `<option value="${esc(b)}" ${b === i.spec || b === i.model ? "selected" : ""}>${esc(b)}</option>`).join("")
+    + `<option value="__connect_openai__">Connect OpenAI URL...</option>`;
+  if (![...sel.options].some((o) => o.selected)) sel.insertAdjacentHTML("afterbegin", `<option value="${esc(i.spec || i.model)}" selected>${esc(i.model)}</option>`);
+  $("laneAdd").innerHTML = `<option value="">+ add lane…</option>` + i.brains.map((b) => `<option>${esc(b)}</option>`).join("");
+  input.placeholder = `Message ${i.model}… (Enter send, Shift+Enter newline)`;
+  document.title = `mac2 Chat · ${i.model}`;
+}
+async function loadChats() {
+  const cs = await api("/api/chats");
+  $("chats").innerHTML = "";
+  for (const c of cs) {
+    const d = document.createElement("div");
+    d.className = "chatItem" + (c.id === info?.chatId ? " active" : "");
+    d.innerHTML = `<span title="${esc(c.title)}">${esc(c.title)}</span><button class="del" title="Delete">✕</button>`;
+    d.querySelector("span").onclick = () => openChat(c.id);
+    d.querySelector(".del").onclick = async (e) => {
+      e.stopPropagation();
+      const resp = await api("/api/chats/" + c.id, { method: "DELETE" });
+      if (resp.resetActive) { log.innerHTML = ""; applyInfo(resp.info); }
+      loadChats();
+    };
+    $("chats").appendChild(d);
+  }
+}
+async function openChat(id) {
+  const { chat, info: i } = await api("/api/chats/" + id);
+  applyInfo(i);
+  log.innerHTML = "";
+  for (const m of chat.messages) {
+    if (m.role === "user") youTurn(m.text, m.attachedFiles);
+    else if (m.role === "assistant") {
+      const d = botTurn(m.model);
+      d.querySelector(".md").innerHTML = md(m.text);
+      d.querySelector(".stats").innerHTML = statLine(m.stats);
+      addCopyButtons(d);
+      addMsgCopy(d, m.text);
+    } else if (m.role === "compare") compareGrid(m.results);
+  }
+  loadChats();
+}
+
+async function readSSE(res, on) {
+  const reader = res.body.getReader(), dec = new TextDecoder();
+  let buf = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let i;
+    while ((i = buf.indexOf("\n\n")) >= 0) {
+      const chunk = buf.slice(0, i);
+      buf = buf.slice(i + 2);
+      if (chunk.startsWith("data: ")) on(JSON.parse(chunk.slice(6)));
+    }
+  }
+}
+function buildMessage(text) {
+  const blocks = attached.map((f) => `<file path="${f.name}">\n${f.text}\n</file>`);
+  return { message: (blocks.length ? blocks.join("\n\n") + "\n\n" : "") + text, files: attached.map((f) => f.name) };
+}
+async function run(text) {
+  const { message, files } = buildMessage(text);
+  attached = [];
+  renderAttach();
+  youTurn(text, files);
+  const ctl = new AbortController();
+  streaming = ctl;
+  setBusy(true);
+  const t0 = performance.now();
+  let tokens = 0, combineAfter = false, activeBotEl = null, partialText = "";
+  live = { tokens: 0, t0 };
+  try {
+    if (compareOn) {
+      combineAfter = $("autoCombine").checked;
+      const res = await fetch("/api/compare", {
+        method: "POST",
+        signal: ctl.signal,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message, targets: lanes, mode: document.querySelector("input[name=mode]:checked").value }),
+      });
+      if (res.status === 409) throw new Error("server busy");
+      const grid = document.createElement("div");
+      grid.className = "grid";
+      log.appendChild(grid);
+      const boxes = [], texts = [];
+      await readSSE(res, (ev) => {
+        if (ev.lanes) ev.lanes.forEach((n, i) => { boxes[i] = laneBox(grid, n); texts[i] = ""; });
+        else if (ev.token != null) {
+          texts[ev.lane] += ev.token;
+          tokens++;
+          live.tokens++;
+          boxes[ev.lane]._text = texts[ev.lane];
+          boxes[ev.lane].querySelector(".md").innerHTML = md(texts[ev.lane]);
+        } else if (ev.done) {
+          const b = boxes[ev.lane], r = ev.result;
+          b.querySelector(".stats").innerHTML = statLine(r);
+          if (r.error) { b.classList.add("err"); b.querySelector(".md").innerHTML = `<span class="err">${esc(r.error)}</span>`; }
+          else b.querySelector(".md").innerHTML = md(r.text);
+          addCopyButtons(b);
+        } else if (ev.error) throw new Error(ev.error);
+        renderStats(`compare · ${boxes.filter((b) => b && !b.querySelector(".stats").textContent.startsWith("…")).length}/${boxes.length} done`);
+        scroll();
+      });
+    } else {
+      const d = botTurn(info.model), body = d.querySelector(".md");
+      activeBotEl = d;
+      body.innerHTML = `<span class="stats">Thinking…</span>`;
+      const res = await fetch("/api/chat", { method: "POST", signal: ctl.signal, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message }) });
+      if (res.status === 409) throw new Error("server busy");
+      await readSSE(res, (ev) => {
+        if (ev.token != null) {
+          partialText += ev.token;
+          tokens++;
+          live.tokens++;
+          body.innerHTML = md(partialText);
+          renderStats();
+          scroll();
+        }
+        if (ev.done) {
+          body.innerHTML = md(partialText);
+          addMsgCopy(d, partialText);
+          if (ev.fellBackFrom) {
+            d.querySelector(".who b").textContent = ev.model;
+            body.insertAdjacentHTML("afterbegin", `<div class="stats" style="color:#e5c07b">⚠ ${esc(ev.fellBackFrom)} is unavailable — answered by ${esc(ev.model)}</div>`);
+            api("/api/info").then(applyInfo);
+          }
+          d.querySelector(".stats").innerHTML = statLine(ev.stats);
+          addCopyButtons(d);
+          (ev.skippedFiles || []).forEach((s) => body.insertAdjacentHTML("beforeend", `<div class="err">⚠ ${esc(s.reason)}</div>`));
+        }
+        if (ev.error) body.innerHTML = `<span class="err">${esc(ev.error)}</span>`;
+      });
+    }
+  } catch (e) {
+    combineAfter = false;
+    if (e.name === "AbortError") {
+      paused = true;
+      if (activeBotEl) {
+        activeBotEl.querySelector(".md").innerHTML = partialText ? md(partialText) : `<span class="stats">(stopped)</span>`;
+        activeBotEl.querySelector(".stats").textContent = `${live.tokens} tok · stopped`;
+        if (partialText) { addMsgCopy(activeBotEl, partialText); addCopyButtons(activeBotEl); }
+      }
+    } else {
+      log.insertAdjacentHTML("beforeend", `<div class="err">Error: ${esc(e.message)}</div>`);
+    }
+  } finally {
+    streaming = null;
+    setBusy(false);
+    renderStats(`last: ${live.tokens} tok in ${((performance.now() - t0) / 1000).toFixed(1)}s`);
+    loadChats();
+    api("/api/info").then((i) => { info = i; renderStats(); });
+    combineAfter ? $("combine").onclick() : next();
+  }
+}
+
+function setBusy(b) { $("stop").hidden = !b; $("send").textContent = b ? "Queue" : "Send"; }
+function renderQueue() {
+  const q = $("queueBar");
+  q.classList.toggle("on", queue.length > 0);
+  q.innerHTML = queue.length
+    ? `Queued (${queue.length})${paused ? " — paused" : ""}: ` + queue.map((t, i) => `<span class="chip">${esc(t)}<button data-i="${i}">✕</button></span>`).join("")
+      + (paused ? ` <button id="runNext">Run next</button>` : "") + ` <button id="clearQ">Clear</button>`
+    : "";
+  q.querySelectorAll("button[data-i]").forEach((b) => (b.onclick = () => { queue.splice(+b.dataset.i, 1); renderQueue(); }));
+  $("runNext") && ($("runNext").onclick = () => { paused = false; next(); });
+  $("clearQ") && ($("clearQ").onclick = () => { queue = []; paused = false; renderQueue(); });
+}
+function next() { renderQueue(); if (!streaming && !paused && queue.length) { const t = queue.shift(); renderQueue(); run(t); } }
+
+async function handleInlineSlash(raw) {
+  const [cmd, ...rest] = raw.split(/\s+/);
+  const arg = raw.slice(cmd.length).trim();
+  const c = cmd.toLowerCase();
+  if (c === "/temp" && arg) { applyInfo(await api("/api/temp", { method: "POST", body: { temperature: Number(arg) } })); return true; }
+  if (c === "/system" && arg) { applyInfo(await api("/api/system", { method: "POST", body: { systemPrompt: arg } })); return true; }
+  if ((c === "/model" || c === "/remote") && arg) { setCompare(false); applyInfo(await api("/api/model", { method: "POST", body: { model: arg } })); return true; }
+  if (c === "/compare" && arg) {
+    if (arg === "off") { setCompare(false); return true; }
+    lanes = rest;
+    setCompare(true);
+    return true;
+  }
+  return false;
+}
+
+async function submit() {
+  const t = input.value.trim();
+  if (t && history.at(-1) !== t) history.push(t);
+  histI = -1;
+  if (!t && !attached.length) { if (paused) { paused = false; next(); } return; }
+  if (t.startsWith("/") && /\s/.test(t) && !streaming) {
+    input.value = "";
+    renderSlash();
+    if (await handleInlineSlash(t)) return;
+  }
+  input.value = "";
+  paused = false;
+  if (streaming) { queue.push(t); renderQueue(); } else run(t);
+  renderStats();
+}
+
+function renderAttach() {
+  $("attachBar").innerHTML = attached.map((f, i) => `<span class="chip">@${esc(f.name)}<button data-i="${i}">✕</button></span>`).join("");
+  $("attachBar").querySelectorAll("button").forEach((b) => (b.onclick = () => { attached.splice(+b.dataset.i, 1); renderAttach(); }));
+}
+async function addFiles(list) {
+  for (const f of list) {
+    const buf = new Uint8Array(await f.slice(0, 65536).arrayBuffer());
+    if (buf.slice(0, 8192).includes(0) || /^(image|audio|video)\//.test(f.type)) {
+      $("statsBar").textContent = `⚠ skipped binary ${f.name} (text-only models)`;
+      continue;
+    }
+    let text = new TextDecoder(buf[0] === 0xff && buf[1] === 0xfe ? "utf-16le" : "utf-8").decode(buf);
+    if (f.size > 65536) text += "\n…[truncated at 64 KB]";
+    attached.push({ name: f.name, text });
+  }
+  renderAttach();
+}
+$("attachBtn").onclick = () => $("file").click();
+$("file").onchange = (e) => { addFiles(e.target.files); e.target.value = ""; };
+let dragN = 0;
+addEventListener("dragenter", (e) => { e.preventDefault(); dragN++; $("drop").style.display = "flex"; });
+addEventListener("dragleave", () => { if (--dragN <= 0) $("drop").style.display = "none"; });
+addEventListener("dragover", (e) => e.preventDefault());
+addEventListener("drop", (e) => { e.preventDefault(); dragN = 0; $("drop").style.display = "none"; addFiles(e.dataTransfer.files); });
+
+function renderLanes() {
+  $("lanes").innerHTML = lanes.map((l, i) => `<span class="chip">${esc(l)}<button data-i="${i}">✕</button></span>`).join("") || "<i>defaults</i>";
+  $("lanes").querySelectorAll("button").forEach((b) => (b.onclick = () => { lanes.splice(+b.dataset.i, 1); renderLanes(); }));
+}
+function setCompare(on) { compareOn = on; $("compareBar").classList.toggle("on", on); $("cmpToggle").classList.toggle("primary", on); renderLanes(); renderStats(); }
+$("cmpToggle").onclick = () => setCompare(!compareOn);
+$("comparePick").onclick = () => {
+  const pre = lanes.length ? lanes : (info.compareDefaults || []);
+  $("cmpPicks").innerHTML = info.brains.map((b) => `<label><input type="checkbox" value="${esc(b)}" ${pre.includes(b) ? "checked" : ""}><span style="color:${laneColor(b)}">●</span> ${esc(b)}</label>`).join("");
+  $("cmpFilter").value = "";
+  $("cmpDlg").showModal();
+  $("cmpFilter").focus();
+};
+$("cmpFilter").oninput = (e) => {
+  const q = e.target.value.toLowerCase();
+  $("cmpPicks").querySelectorAll("label").forEach((l) => (l.style.display = l.textContent.toLowerCase().includes(q) || l.querySelector("input").checked ? "" : "none"));
+};
+$("cmpFilter").onkeydown = (e) => { if (e.key === "Enter") e.preventDefault(); };
+$("cmpStart").onclick = () => {
+  const picked = [...$("cmpPicks").querySelectorAll("input:checked")].map((x) => x.value);
+  if (!picked.length) return;
+  lanes = picked;
+  setCompare(true);
+};
+$("laneAdd").onchange = (e) => { if (e.target.value) lanes.push(e.target.value); e.target.value = ""; renderLanes(); };
+$("laneRemote").onclick = () => {
+  const u = prompt("OpenAI-compatible base URL (https://host/v1)");
+  if (!u) return;
+  const m = prompt("model id", "default_model");
+  lanes.push(`${u}|${m || "default_model"}`);
+  renderLanes();
+};
+
+$("combine").onclick = async () => {
+  if (streaming) return;
+  const d = botTurn("⊕ combining…"), body = d.querySelector(".md");
+  let text = "";
+  const ctl = new AbortController();
+  streaming = ctl;
+  setBusy(true);
+  try {
+    const res = await fetch("/api/combine", { method: "POST", signal: ctl.signal, headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) });
+    await readSSE(res, (ev) => {
+      if (ev.token != null) { text += ev.token; body.innerHTML = md(text); scroll(); }
+      if (ev.done) {
+        d.querySelector(".who b").textContent = ev.model + ` (${ev.from.length} answers)`;
+        d.querySelector(".stats").innerHTML = statLine(ev.stats);
+        body.innerHTML = md(text);
+        addCopyButtons(d);
+        addMsgCopy(d, text);
+      }
+      if (ev.error) body.innerHTML = `<span class="err">${esc(ev.error)}</span>`;
+    });
+  } finally { streaming = null; setBusy(false); next(); }
+};
+
+log.addEventListener("mouseup", () => setTimeout(() => {
+  const t = String(getSelection() || "");
+  if (t.trim()) navigator.clipboard.writeText(t).then(() => renderStats(`copied selection ✓ (${t.length} chars)`), () => {});
+}, 0));
+
+$("modelSelect").onchange = async (e) => {
+  try {
+    if (e.target.value === "__connect_openai__") {
+      const url = prompt("OpenAI-compatible base URL (e.g. http://127.0.0.1:8080/v1)");
+      if (!url) return applyInfo(info);
+      const model = prompt("Model ID", "default_model") || "default_model";
+      const apiKey = prompt("API Key (optional)", "") || undefined;
+      setCompare(false);
+      applyInfo(await api("/api/model", { method: "POST", body: { url, model, apiKey } }));
+      return;
+    }
+    setCompare(false);
+    applyInfo(await api("/api/model", { method: "POST", body: { model: e.target.value } }));
+  } catch (err) { $("statsBar").textContent = "Error: " + err.message; }
+};
+$("tempSelect").onchange = async (e) => applyInfo(await api("/api/temp", { method: "POST", body: { temperature: Number(e.target.value) } }));
+$("systemSelect").onchange = async (e) => {
+  const v = e.target.value;
+  if (v === "__edit" || v === "__cur") { $("sysText").value = info.systemPrompt; $("sysName").value = ""; $("sysDlg").showModal(); return; }
+  applyInfo(await api("/api/system", { method: "POST", body: { systemPrompt: info.presets[v] } }));
+};
+$("sysDlg").addEventListener("close", async () => {
+  if ($("sysDlg").returnValue !== "ok") return applyInfo(info);
+  const text = $("sysText").value.trim();
+  if (!text) return;
+  if ($("sysName").value.trim()) await api("/api/presets", { method: "POST", body: { name: $("sysName").value.trim(), text } });
+  applyInfo(await api("/api/system", { method: "POST", body: { systemPrompt: text } }));
+});
+$("export").onclick = () => { location.href = "/api/export"; };
+$("newChat").onclick = async () => { if (streaming) return; applyInfo(await api("/api/reset", { method: "POST" })); log.innerHTML = ""; loadChats(); };
+$("send").onclick = submit;
+$("stop").onclick = () => streaming?.abort();
+
+const CMDS = {
+  "/model": "pick the active brain",
+  "/remote": "connect to OpenAI URL (/remote url|model)",
+  "/compare": "pick brains side by side",
+  "/combine": "merge the last compare",
+  "/compcomb": "compare + auto-combine",
+  "/new": "new chat",
+  "/export": "download .md transcript",
+  "/system": "edit system prompt",
+  "/temp": "set temperature (/temp 0.6)",
+};
+let slashI = 0;
+const slashList = () => input.value.startsWith("/") && !/\s/.test(input.value) ? Object.keys(CMDS).filter((c) => c.startsWith(input.value)) : [];
+function renderSlash() {
+  const l = slashList(), el = $("slash");
+  el.style.display = l.length ? "block" : "none";
+  slashI = Math.min(slashI, Math.max(0, l.length - 1));
+  el.innerHTML = l.map((c, i) => `<div data-c="${c}" style="padding:3px 10px;cursor:pointer;${i === slashI ? "background:#1e2430;color:#5fb3ff" : ""}">${c} <span style="color:#8a93a3">${CMDS[c]}</span></div>`).join("");
+  el.querySelectorAll("div").forEach((d) => (d.onclick = () => runSlash(d.dataset.c)));
+}
+function runSlash(c) {
+  if (["/temp", "/remote"].includes(c)) { input.value = c + " "; renderSlash(); input.focus(); return; }
+  input.value = "";
+  renderSlash();
+  ({
+    "/model": () => $("modelSelect").focus(),
+    "/compare": () => $("comparePick").click(),
+    "/combine": () => $("combine").click(),
+    "/compcomb": () => { $("autoCombine").checked = true; if (!compareOn) { if (!lanes.length) lanes = [...(info.compareDefaults || [])]; setCompare(true); } },
+    "/new": () => $("newChat").click(),
+    "/export": () => $("export").click(),
+    "/system": () => { $("systemSelect").value = "__edit"; $("systemSelect").dispatchEvent(new Event("change")); },
+  })[c]?.();
+}
+input.addEventListener("input", () => { slashI = 0; renderSlash(); });
+input.addEventListener("keydown", (e) => {
+  const l = slashList();
+  if (!l.length) return;
+  if (e.key === "ArrowDown") { e.preventDefault(); slashI = (slashI + 1) % l.length; renderSlash(); }
+  else if (e.key === "ArrowUp") { e.preventDefault(); slashI = (slashI - 1 + l.length) % l.length; renderSlash(); }
+  else if (e.key === "Tab" || e.key === "Enter") { e.preventDefault(); e.stopImmediatePropagation(); runSlash(l[slashI]); }
+});
+input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); } });
+input.addEventListener("keydown", (e) => {
+  if (slashList().length || !(e.key === "ArrowUp" || e.key === "ArrowDown") || !history.length) return;
+  const atTop = !input.value.slice(0, input.selectionStart).includes("\n"), atEnd = !input.value.slice(input.selectionEnd).includes("\n");
+  if ((e.key === "ArrowUp" && !atTop) || (e.key === "ArrowDown" && !atEnd)) return;
+  e.preventDefault();
+  histI = e.key === "ArrowUp" ? (histI === -1 ? history.length - 1 : Math.max(0, histI - 1)) : (histI === -1 ? -1 : histI + 1);
+  if (histI >= history.length) histI = -1;
+  input.value = histI === -1 ? "" : history[histI];
+});
+
+applyInfo(await api("/api/info"));
+loadChats();
+</script>
+</body>
+</html>

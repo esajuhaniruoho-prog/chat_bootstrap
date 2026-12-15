@@ -1,0 +1,21 @@
+{
+  "name": "local-qwen-chat",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "chat": "node chat.mjs",
+    "chat:cpu": "node chat.mjs --cpu",
+    "chat:resume": "node chat.mjs --resume",
+    "chat-ui": "node server.mjs --open",
+    "start": "node server.mjs",
+    "setup": "node setup.mjs",
+    "test": "node tests/run.mjs"
+  },
+  "dependencies": {
+    "ink": "^8.0.0",
+    "marked": "^18.4.0",
+    "node-llama-cpp": "^3.22.4",
+    "react": "^19.3.1"
+  }
+}
