@@ -34,22 +34,40 @@ export function assertController(c) {
 
 const SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
 
-const hsl = (hue, s, l) => {
-  s /= 100; l /= 100;
-  const k = (n) => (n + hue / 30) % 12, a = s * Math.min(l, 1 - l);
-  const f = (n) => Math.round(255 * (l - a * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1)))).toString(16).padStart(2, "0");
-  return `#${f(0)}${f(8)}${f(4)}`;
+// High-contrast 12-colour lane palette aligned to xterm-256 cube coordinates so every vertical
+// ruler and model header renders as an unmistakably different colour in both TrueColor and 256-colour
+// terminals (e.g. macOS Terminal.app), never collapsing adjacent lanes into the same cyan shade.
+export const LANE_PALETTE = [
+  "#00d7ff", // 0: electric cyan
+  "#ffaf00", // 1: warm amber / gold
+  "#ff5fff", // 2: vivid magenta / pink
+  "#af87ff", // 3: royal violet / purple
+  "#ff875f", // 4: coral / tangerine
+  "#d7ff00", // 5: lime / chartreuse
+  "#5f87ff", // 6: dodger blue
+  "#ff5f87", // 7: hot rose
+  "#00ffaf", // 8: mint / aquamarine
+  "#ffd787", // 9: champagne / peach
+  "#d787ff", // 10: orchid
+  "#87d7ff", // 11: sky blue
+];
+export const gradient = (i) => LANE_PALETTE[((i % LANE_PALETTE.length) + LANE_PALETTE.length) % LANE_PALETTE.length];
+const tagOf = (name = "") => {
+  const s = String(name).trim();
+  if (/^⊕\s*combined/i.test(s)) return "__combined__";
+  const m = /\((#?[^()]+)\)\s*$/.exec(s);
+  if (m) return m[1].trim().toLowerCase();
+  return s.replace(/\s+→.*$/, "").toLowerCase();
 };
-export const gradient = (i, n) => hsl(175 + (n > 1 ? i / (n - 1) : 0.5) * 165, 62, 72);
-const tagOf = (name) => /\((#?[\w:./|-]+)\)\s*$/.exec(name)?.[1] || name.split(" ")[0];
 let ORDER = [], SEEN = [];
 export function setLaneOrder(names) { ORDER = names.map(tagOf); }
 export function laneColor(name = "") {
-  const tag = tagOf(name.replace(/^⊕ combined by /, ""));
+  const tag = tagOf(name);
+  if (tag === "__combined__") return "#ffd700";
   const i = ORDER.indexOf(tag);
-  if (i >= 0) return gradient(i, ORDER.length);
+  if (i >= 0) return gradient(i);
   if (!SEEN.includes(tag)) SEEN.push(tag);
-  return gradient(SEEN.indexOf(tag) % 12, 12);
+  return gradient(SEEN.indexOf(tag));
 }
 
 const HELP = `**Commands**
@@ -77,8 +95,8 @@ function fencesBalanced(s) {
 function userBlock(text, files, width) {
   return h(
     Box,
-    { flexDirection: "column", borderStyle: "single", borderLeft: true, borderRight: false, borderTop: false, borderBottom: false, borderColor: "green", paddingLeft: 1 },
-    h(Text, { bold: true, color: "green" }, "You" + (files?.length ? "  " + files.map((f) => `[ @${f} ]`).join(" ") : "")),
+    { flexDirection: "column", borderStyle: "single", borderLeft: true, borderRight: false, borderTop: false, borderBottom: false, borderColor: "greenBright", paddingLeft: 1 },
+    h(Text, { bold: true, color: "greenBright" }, "You" + (files?.length ? "  " + files.map((f) => `[ @${f} ]`).join(" ") : "")),
     h(Text, null, wrap(text, Math.max(16, width - 4))),
   );
 }
@@ -93,7 +111,7 @@ function assistantBlock(name, mdText, statsStr, width, errText = null) {
       borderRight: false,
       borderTop: false,
       borderBottom: false,
-      borderColor: errText ? "red" : laneColor(name.replace(/^⊕ combined by /, "")),
+      borderColor: errText ? "red" : laneColor(name),
       paddingLeft: 1,
       marginBottom: 1,
     },
@@ -159,7 +177,7 @@ export function compareBlock(results, width) {
 function modelHeader(name, extra = "") {
   return h(
     Text,
-    { bold: true, color: laneColor(name.replace(/^⊕ combined by /, "")), wrap: "truncate" },
+    { bold: true, color: laneColor(name), wrap: "truncate" },
     name + (extra ? "  " : ""),
     h(Text, { color: "gray", bold: false }, extra),
   );

@@ -128,18 +128,18 @@ $("tempSelect").innerHTML = TEMP_LIST.map((t) => `<option value="${t}">${t}</opt
 
 let info = null, streaming = null, queue = [], paused = false, attached = [], compareOn = false, lanes = [];
 
-const hsl = (hue, s, l) => {
-  s /= 100; l /= 100;
-  const k = (n) => (n + hue / 30) % 12, a = s * Math.min(l, 1 - l);
-  const f = (n) => Math.round(255 * (l - a * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1)))).toString(16).padStart(2, "0");
-  return `#${f(0)}${f(8)}${f(4)}`;
-};
-const PAL = Array.from({ length: 12 }, (_, i) => hsl(175 + (i / 11) * 165, 62, 72));
+const PAL = [
+  "#00d7ff", "#ffaf00", "#ff5fff", "#af87ff", "#ff875f", "#d7ff00",
+  "#5f87ff", "#ff5f87", "#00ffaf", "#ffd787", "#d787ff", "#87d7ff",
+];
+const seenTags = [];
 function laneColor(name = "") {
-  let h = 0;
-  const tag = (/\((#?[\w:./|-]+)\)\s*$/.exec(name)?.[1] || name.split(" ")[0]);
-  for (const c of tag) h = (h * 31 + c.charCodeAt(0)) >>> 0;
-  return PAL[h % PAL.length];
+  const s = String(name).trim();
+  if (/^⊕\s*combined/i.test(s)) return "#ffd700";
+  const m = /\((#?[^()]+)\)\s*$/.exec(s);
+  const tag = (m ? m[1].trim() : s.replace(/\s+→.*$/, "")).toLowerCase();
+  if (!seenTags.includes(tag)) seenTags.push(tag);
+  return PAL[seenTags.indexOf(tag) % PAL.length];
 }
 
 function renderStats(extra = "") {

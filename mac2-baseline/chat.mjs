@@ -52,7 +52,7 @@ const md = (s) => renderTerminalMarkdown(s, { color, width: process.stdout.colum
 function resumeHint() {
   if (!engine.chat?.messages.length) return;
   const id = engine.chat.id;
-  console.log(`\nSession saved: ${id}\nResume this chat: npm run chat:resume -- ${id}\n                  (or: node chat.mjs --resume ${id})\nResume latest chat: npm run chat:resume`);
+  console.log(`\nSession saved: ${id}\nResume this chat:   chat --resume ${id}\nResume latest chat: chat --resume`);
 }
 
 if (args.once) {

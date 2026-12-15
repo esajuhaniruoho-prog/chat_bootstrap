@@ -220,10 +220,18 @@ await test("streaming <think>...</think> stripper handles split chunks cleanly",
   assert.equal(plain, "Direct reply");
 });
 
-await test("12+ colour gradient palette & stable laneColor", () => {
-  const names = ["#pcc", "#applefm", "#mlx", "#gemma", "#zbook", "#gemini", "#groq", "#deepseek", "mlx:Qwen4", "apple-fm"];
+await test("12+ high-contrast palette: distinct vertical ruler colours across models, You, and ⊕ combined", () => {
+  const names = [
+    "#pcc", "#applefm", "#mlx", "#gemma", "#zbook", "#gemini",
+    "#groq", "#deepseek", "mlx:Qwen4", "apple-fm", "Mac: MLX :8080", "Mac: Apple FM",
+  ];
   setLaneOrder([]);
   assert.equal(new Set(names.map(laneColor)).size, names.length);
+  // Models sharing a "Mac:" prefix without parenthesized tags must still get different colours
+  assert.notEqual(laneColor("Mac: MLX :8080"), laneColor("Mac: Apple FM"));
+  // Combined synthesis gets its own dedicated gold ruler colour
+  assert.equal(laneColor("⊕ combined by Mac: Qwen4 (mlx:Qwen4)"), "#ffd700");
+  assert.notEqual(laneColor("⊕ combined by Mac: Qwen4 (mlx:Qwen4)"), laneColor("Mac: Qwen4 (mlx:Qwen4)"));
   setLaneOrder(["Mac: Apple Foundation Model (apple-fm)", "Mac: Qwen4-35B (mlx:Qwen4)"]);
   assert.equal(laneColor("Mac: Apple Foundation Model (apple-fm)"), gradient(0, 2));
   assert.equal(laneColor("Mac: Qwen4-35B (mlx:Qwen4)"), gradient(1, 2));
