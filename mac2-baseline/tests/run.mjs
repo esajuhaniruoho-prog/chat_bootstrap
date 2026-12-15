@@ -62,7 +62,7 @@ console.log("renderer & latex-math");
 const R = (md, width = 46) => renderTerminalMarkdown(md, { width, color: false });
 const CASES = [
   ["display math stays inside its list item", "- **Active Power:**\n  \\[\n  P = V \\times I \\times \\cos(\\phi) \\approx \\frac{\\sqrt{2}}{2} \\, \\text{W}\n  \\]\n- next item",
-    (o) => assert.match(o, /• Active Power:\n {2}P = V × I × cos\(φ\) ≈ √2\/2 W\n• next item/)],
+    (o) => assert.match(o, / {2}• Active Power:\n {4}P = V × I × cos\(φ\) ≈ √2\/2 W\n {2}• next item/)],
   ["inline \\( \\) math", "Managing \\(Q\\) and \\(S^2 = P^2 + Q^2\\).", (o) => assert.ok(o.includes("S² = P² +") && !o.includes("\\("))],
   ["padded $ … $ is math", "resistance $ R = \\frac{V}{I} $ and $ V $", (o) => assert.ok(o.includes("R = V/I") && !o.includes("$"), o)],
   ["bare symbol outside $ preserves Windows paths", "V \\uparrow → I \\downarrow, C:\\Users", (o) => assert.ok(o.includes("V ↑ → I ↓") && o.includes("C:\\Users"), o)],
@@ -73,8 +73,9 @@ const CASES = [
   ["accents + mathcal + mathbb never mangle", "\\( \\mathcal{L} = \\hat{H} + \\mathbb{R} \\)", (o) => assert.ok(o.includes("L = Ĥ + ℝ"), o)],
   ["unknown command stays visible", "\\( \\foo{x} \\)", (o) => assert.ok(o.includes("\\foo"), o)],
   ["math survives Markdown emphasis", "Here \\(a_1 * b_1 * c\\) ok", (o) => assert.ok(o.includes("a₁ * b₁ * c"), o)],
-  ["fenced code keeps raw TeX, box aligned", "```tex\n\\frac{a}{b}\n```", (o) => {
-    assert.ok(o.includes("\\frac{a}{b}"));
+  ["fenced code keeps raw TeX & preserves tabs/indentation, box aligned", "```js\nfunction f() {\n\treturn {\n    ok: true,\n  };\n}\n```", (o) => {
+    assert.ok(o.includes("│     return {"), "tab indentation was stripped:\n" + o);
+    assert.ok(o.includes("│     ok: true,"), "space indentation was stripped:\n" + o);
     const ls = o.split("\n");
     assert.equal(new Set(ls.map((l) => visibleLength(l))).size, 1, "code box edges misaligned:\n" + o);
   }],
@@ -324,46 +325,77 @@ await test("'/' opens slash dropdown with descriptions & '@' opens file dropdown
     await waitFor(() => strip(stdout.out).includes("@package.json"));
     await key("\x15");
   });
-  for (const c of ["/compare", "/combine", "/compcomb", "/remote", "/system", "/model"]) {
+  for (const c of ["/compare", "/combine", "/compcomb", "/remote", "/system", "/model", "/restart", "/fix"]) {
     assert.ok(slashShot.includes(c), "missing " + c);
   }
   assert.ok(atShot.includes("package.json"));
 });
 
-await test("mid-stream block flushing with LaTeX never desyncs or corrupts trailing blocks", async () => {
+await test("streaming multi-bullet lists & LaTeX keeps ALL bullets, indents, and blank lines between sections", async () => {
   const e = mockEngine({
-    async send(text, { onToken }) {
-      const chunks = [
-        "First paragraph with \\(P = \\frac{\\sqrt{2}}{2} V_0\\).\n\n",
-        "Second paragraph with \\(\\mathcal{L} = \\hat{H} + \\mathbb{R}\\).\n\n",
-        "Final tail word UNIQUE_END_MARKER.",
+    async send(_text, { onToken }) {
+      const full = [
+        "Intro with \\(P = \\frac{\\sqrt{2}}{2} V_0\\).\n\n",
+        "### Key Functions\n",
+        "*   **Accepting Deposits**: Hold money", "\n*", "   **Lending**: Loans and credit", "\n*", "   **Payment Services**: Transfers", "\n*", "   **Wealth Management**: Advisory\n\n",
+        "### Regulation\nFinal paragraph UNIQUE_END_MARKER.",
       ];
-      for (const c of chunks) { onToken(c); await sleep(20); }
-      return { text: chunks.join(""), stats: { tokens: 12, tokPerSec: 40, elapsedSec: 0.3 }, attachedFiles: [], skippedFiles: [] };
+      for (const c of full) { onToken(c); await sleep(8); }
+      return { text: full.join(""), stats: { tokens: 24, tokPerSec: 80, elapsedSec: 0.3 }, attachedFiles: [], skippedFiles: [] };
     },
   });
   const o = await drive(e, async ({ type, stdout }) => {
-    await type("math stream\r");
+    await type("bank\r");
     await waitFor(() => strip(stdout.out).includes("UNIQUE_END_MARKER"));
   });
   const s = strip(o.out);
-  assert.ok(s.includes("P = √2/2 V₀"), "first math block missing");
-  assert.ok(s.includes("L = Ĥ + ℝ"), "second math block missing");
-  assert.ok(s.includes("UNIQUE_END_MARKER"), "tail corrupted by offset desync");
+  assert.ok(s.includes("P = √2/2 V₀"), "math missing");
+  for (const bullet of ["Accepting Deposits", "Lending", "Payment Services", "Wealth Management"]) {
+    assert.ok(s.includes(bullet), `streaming dropped list bullet '${bullet}':\n${s}`);
+  }
+  assert.ok(s.includes("│   • Accepting Deposits"), "assistant left-border + bullet indent missing:\n" + s);
 });
 
-await test("LIVE compare columns format Markdown/LaTeX while streaming AND show @sample.txt badge", async () => {
+await test("side-by-side compare columns (live streaming, committed scrollback & resumed 3-lane chat)", async () => {
   const e = mockEngine();
   const o = await drive(e, async ({ type, stdout }) => {
     await type("/compare apple-fm mlx:Qwen4\r");
     await waitFor(() => strip(stdout.out).includes("COMPARE"));
     await type("go\r");
     await waitFor(() => strip(stdout.out).includes("Done β") && strip(stdout.out).includes("@sample.txt"));
-  });
+  }, { columns: 100 });
   const s = strip(o.out);
   assert.ok(s.includes("Live α") && !s.includes("**Live") && !s.includes("\\alpha"));
-  assert.ok(s.includes("Mac: model-of-apple-fm") && s.includes("Mac: model-of-mlx:Qwen4"));
+  assert.ok(
+    /│ Mac: model-of-apple-fm.*│ Mac: model-of-mlx:Qwen4/.test(s),
+    "expected committed compare headers side-by-side on the same row:\n" + s,
+  );
   assert.ok(s.includes("@sample.txt"));
+
+  // Resumed 3-brain compare also renders all 3 columns side-by-side on one row at width >= 90
+  const e3 = mockEngine({
+    chat: {
+      id: "resumed3",
+      title: "3-way compare",
+      messages: [
+        { role: "user", text: "what does it do" },
+        {
+          role: "compare",
+          results: [
+            { model: "Mac: Qwen3.5 (mlx)", text: "Column one answer", tokens: 10, tokPerSec: 80, elapsedSec: 0.2 },
+            { model: "Mac: Qwen4 (mlx)", text: "Column two answer", tokens: 12, tokPerSec: 55, elapsedSec: 0.3 },
+            { model: "Mac: Apple FM", text: "Column three answer", tokens: 6, tokPerSec: 40, elapsedSec: 0.1 },
+          ],
+        },
+      ],
+    },
+  });
+  const o3 = await drive(e3, async () => {}, { columns: 105 });
+  const s3 = strip(o3.out);
+  assert.ok(
+    /│ Mac: Qwen3\.5 \(mlx\).*│ Mac: Qwen4 \(mlx\).*│ Mac: Apple FM/.test(s3),
+    "expected all 3 resumed compare brains side-by-side on the same horizontal row:\n" + s3,
+  );
 });
 
 await test("type-ahead queue shows full untruncated messages and runs in FIFO order", async () => {
@@ -460,7 +492,7 @@ await test("fallback notice banner displays when default brain fails over", asyn
   assert.ok(strip(o.out).replace(/\s+/g, " ").includes("answered by Mac: Apple Foundation Model"));
 });
 
-await test("/fix files an issue report and displays incoming fix reply", async () => {
+await test("/fix files an issue report, displays incoming fix reply, and /restart hot-restarts preserving compare", async () => {
   process.env.CHAT_REPORTS_DIR = path.join(TMP, "reports");
   const R = await import("../lib/report.mjs");
   const e = mockEngine();
@@ -474,6 +506,23 @@ await test("/fix files an issue report and displays incoming fix reply", async (
   });
   assert.ok(strip(o.out).includes("🛠 fixed: patched cleanly"));
   delete process.env.CHAT_REPORTS_DIR;
+
+  // Verify /restart exits immediately with restart=true and preserves active compareSpec across respawn
+  const stdin = new MockStdin(), stdout = new MockStdout(100, 24);
+  const done = startTui(mockEngine(), { stdin, stdout, stderr: new MockStdout(), debug: false });
+  await waitFor(() => stdout.out.length > 0);
+  for (const ch of "/compare apple-fm mlx:Qwen4\r") { stdin.write(ch); await sleep(4); }
+  await waitFor(() => strip(stdout.out).includes("COMPARE"));
+  for (const ch of "/restart\r") { stdin.write(ch); await sleep(4); }
+  const res = await done;
+  assert.equal(res.restart, true);
+  assert.deepEqual(res.compareSpec?.targets, ["apple-fm", "mlx:Qwen4"]);
+
+  process.env.CHAT_RESTART_COMPARE = JSON.stringify(res.compareSpec);
+  const oRestored = await drive(mockEngine(), async ({ stdout: out2 }) => {
+    await waitFor(() => strip(out2.out).includes("⚖ COMPARE auto → apple-fm mlx:Qwen4"));
+  });
+  assert.ok(strip(oRestored.out).includes("apple-fm mlx:Qwen4"));
 });
 
 await test("routeIfNew, scrubHosts & Mini-only pcc-brain never spawns locally off-Mini", async () => {

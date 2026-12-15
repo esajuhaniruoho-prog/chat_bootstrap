@@ -15,7 +15,7 @@ npm install
 npm test                  # 60+ offline verification checks (no weights or external network needed)
 node setup.mjs --check    # Inspect Silicon, cached MLX models, Apple FM / PCC, local servers & GGUFs
 npm run check             # Live parallel latency & health table across discovered brains
-npm run chat              # Ink Terminal UI (with `/` & `@` dropdowns, /compare, /combine, /compcomb)
+npm run chat              # Ink Terminal UI (side-by-side /compare, /compcomb, /restart, /fix, `/` & `@` menus)
 npm run chat-ui           # Offline Browser Web Chat UI + OpenAI /v1 API on http://127.0.0.1:3456
 ```
 

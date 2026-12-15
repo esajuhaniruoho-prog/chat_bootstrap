@@ -7,6 +7,12 @@ export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "
 export const MODELS_DIR = path.join(ROOT, "models");
 export const CHATS_DIR = () => process.env.CONVEY_CHAT_DIR || process.env.CHAT_DIR || path.join(ROOT, "chats");
 
+// Ensure 127.0.0.1 / localhost loopback calls (e.g. managed mlx_lm.server) never route through corporate HTTP proxies
+process.env.NO_PROXY = [...new Set([...(process.env.NO_PROXY || "").split(",").map((s) => s.trim()).filter(Boolean), "127.0.0.1", "localhost"])].join(",");
+for (const k of ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"]) {
+  if (process.env[k]?.includes("<country-code>")) delete process.env[k];
+}
+
 export const DEFAULTS = {
   contextSize: 8192,
   temperature: 0.6,

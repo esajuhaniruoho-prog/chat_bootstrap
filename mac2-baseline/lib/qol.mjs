@@ -256,6 +256,7 @@ export const SLASH_HELP = {
   "/export": "write session Markdown transcript to chats/<id>.md",
   "/print": "alias for /export",
   "/fix": "<issue> — file an issue report & auto-restart when fixed",
+  "/restart": "hot-restart chat on latest code, keeping this conversation",
   "/clear": "start a fresh chat session",
   "/help": "show commands & keyboard shortcuts",
   "/exit": "save & quit",

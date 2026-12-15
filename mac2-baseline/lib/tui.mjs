@@ -60,7 +60,7 @@ const HELP = `**Commands**
 - \`/combine [brain]\` — merge the last \`/compare\` answers into one synthesized answer
 - \`/history\` — pick & resume a saved chat (\`↑/↓\`, \`Enter\`, \`d/Del\` delete, \`Esc\`)
 - \`/system [prompt | save <name> | delete <name>]\` — persona presets & custom prompt editor (\`e\` edit)
-- \`/temp <0..2>\` · \`/copy [code]\` · \`/print\` · \`/export\` · \`/fix <issue>\` · \`/clear\` · \`/help\` · \`/exit\`
+- \`/temp <0..2>\` · \`/copy [code]\` · \`/print\` · \`/export\` · \`/fix <issue>\` · \`/restart\` · \`/clear\` · \`/help\` · \`/exit\`
 
 **Keys** — \`Enter\` send (queues while generating) · \`Shift+Enter\` / \`Ctrl+J\` newline · \`↑/↓\` cross-session history · \`Tab\` complete \`/cmd\` or \`@file\` · \`Esc\`/\`Ctrl+C\` stop`;
 
@@ -81,6 +81,79 @@ function userBlock(text, files, width) {
     h(Text, { bold: true, color: "green" }, "You" + (files?.length ? "  " + files.map((f) => `[ @${f} ]`).join(" ") : "")),
     h(Text, null, wrap(text, Math.max(16, width - 4))),
   );
+}
+
+function assistantBlock(name, mdText, statsStr, width, errText = null) {
+  return h(
+    Box,
+    {
+      flexDirection: "column",
+      borderStyle: "single",
+      borderLeft: true,
+      borderRight: false,
+      borderTop: false,
+      borderBottom: false,
+      borderColor: errText ? "red" : laneColor(name.replace(/^⊕ combined by /, "")),
+      paddingLeft: 1,
+      marginBottom: 1,
+    },
+    modelHeader(name),
+    h(
+      Text,
+      { color: errText ? "red" : undefined },
+      errText ? "ERROR: " + errText : renderTerminalMarkdown(mdText, { width: Math.max(20, width - 4), color: true }),
+    ),
+    statsStr ? h(Text, { color: "gray" }, statsStr) : null,
+  );
+}
+
+export function compareBlock(results, width) {
+  const list = results || [];
+  if (!list.length) return null;
+  const gap = 1;
+  const maxCols = Math.min(list.length, Math.max(1, Math.floor((width + gap) / (28 + gap))));
+  const rowCount = Math.ceil(list.length / maxCols);
+  const perRow = Math.ceil(list.length / rowCount);
+  const colWidth = Math.max(20, Math.floor((width - gap * (perRow - 1)) / perRow));
+  const textW = Math.max(16, colWidth - 3);
+  const rows = [];
+  for (let r = 0; r < list.length; r += perRow) {
+    const slice = list.slice(r, r + perRow);
+    rows.push(
+      h(
+        Box,
+        { key: "cr" + r, flexDirection: "row", gap, marginBottom: 1 },
+        ...slice.map((res, i) => {
+          const stats = (res.tokens !== undefined || res.elapsedSec !== undefined)
+            ? `${res.route ? "→ " + res.route + " · " : ""}${res.tokens ?? 0} tok · ${res.tokPerSec ?? 0} tok/s · ${res.elapsedSec ?? 0}s${res.stopped ? " · stopped" : ""}`
+            : null;
+          return h(
+            Box,
+            {
+              key: "cc" + i,
+              width: colWidth,
+              flexDirection: "column",
+              borderStyle: "single",
+              borderLeft: true,
+              borderRight: false,
+              borderTop: false,
+              borderBottom: false,
+              borderColor: res.error ? "red" : laneColor(res.model),
+              paddingLeft: 1,
+            },
+            h(Text, { bold: true, color: res.error ? "red" : laneColor(res.model), wrap: "truncate" }, res.model),
+            h(
+              Text,
+              { color: res.error ? "red" : undefined },
+              res.error ? wrap("ERROR: " + res.error, textW) : renderTerminalMarkdown(res.text || "(empty)", { width: textW, color: true }),
+            ),
+            stats ? h(Text, { color: "gray", wrap: "truncate" }, stats) : null,
+          );
+        }),
+      ),
+    );
+  }
+  return h(Box, { flexDirection: "column" }, ...rows);
 }
 
 function modelHeader(name, extra = "") {
@@ -167,17 +240,16 @@ function App({ engine, initialItems, onExit, initialCompare = null, copySelect =
 
   const combineStep = async (brain, ctl) => {
     let acc = "";
-    setLive({ text: "" });
+    setLive({ modelName: "⊕ combining…", text: "" });
     const r = await engine.combine(brain, {
       signal: ctl.signal,
       onToken: (t) => {
         acc += t;
         setStatus((x) => ({ ...x, tokens: x.tokens + 1 }));
-        setLive({ text: acc });
+        setLive({ modelName: "⊕ combining…", text: acc });
       },
     });
-    add(modelHeader("⊕ combined by " + r.model, `${r.from.length} answers · ${r.stats.elapsedSec}s`));
-    addMd(r.text);
+    add((w) => assistantBlock("⊕ combined by " + r.model, r.text, `${r.from.length} answers · ${r.stats.elapsedSec}s`, w));
     lastReply.current = r.text;
   };
 
@@ -216,13 +288,14 @@ function App({ engine, initialItems, onExit, initialCompare = null, copySelect =
             if (ev.done) {
               l.done = true;
               l.result = ev.result;
-              if (lanes.length > 3) {
+              if (lanes.length > 6) {
                 const r = ev.result;
-                add((w) => h(
-                  Box,
-                  { flexDirection: "column", borderStyle: "single", borderLeft: true, borderRight: false, borderTop: false, borderBottom: false, borderColor: r.error ? "red" : laneColor(r.model), paddingLeft: 1, marginBottom: 1 },
-                  modelHeader(r.model, `${r.route ? "→ " + r.route + " · " : ""}${r.tokens} tok · ${r.tokPerSec} tok/s · ${r.elapsedSec}s${r.stopped ? " · stopped" : ""}`),
-                  h(Text, { color: r.error ? "red" : undefined }, r.error ? "ERROR: " + r.error : renderTerminalMarkdown(r.text, { width: Math.max(20, w - 4), color: true })),
+                add((w) => assistantBlock(
+                  r.model,
+                  r.text,
+                  `${r.route ? "→ " + r.route + " · " : ""}${r.tokens} tok · ${r.tokPerSec} tok/s · ${r.elapsedSec}s${r.stopped ? " · stopped" : ""}`,
+                  w,
+                  r.error,
                 ));
                 l.committed = true;
               }
@@ -235,14 +308,9 @@ function App({ engine, initialItems, onExit, initialCompare = null, copySelect =
         if (extraAttached.length) {
           add(h(Text, { color: "green" }, "Attached: " + extraAttached.map((f) => `[ @${f} ]`).join(" ")));
         }
-        for (const [ri, r] of results.entries()) {
-          if (lanes[ri]?.committed) continue;
-          add((w) => h(
-            Box,
-            { flexDirection: "column", borderStyle: "single", borderLeft: true, borderRight: false, borderTop: false, borderBottom: false, borderColor: r.error ? "red" : laneColor(r.model), paddingLeft: 1 },
-            modelHeader(r.model, `${r.route ? "→ " + r.route + " · " : ""}${r.tokens} tok · ${r.tokPerSec} tok/s · ${r.elapsedSec}s${r.stopped ? " · stopped" : ""}`),
-            h(Text, { color: r.error ? "red" : undefined }, r.error ? "ERROR: " + r.error : renderTerminalMarkdown(r.text, { width: Math.max(20, w - 4), color: true })),
-          ));
+        const pendingResults = results.filter((_, ri) => !lanes[ri]?.committed);
+        if (pendingResults.length) {
+          add((w) => compareBlock(pendingResults, w));
         }
         lastReply.current = results.map((r) => `## ${r.model}\n\n${r.text}`).join("\n\n");
         const warns = skippedFiles.map((s) => `⚠ ${s.reason}: ${s.path || s.ref}`);
@@ -255,32 +323,20 @@ function App({ engine, initialItems, onExit, initialCompare = null, copySelect =
       } else {
         add((w) => userBlock(text, previewFiles, w));
         add(h(Box, { height: 1 }));
-        add(modelHeader(engine.modelName));
         let acc = "";
-        let flushedCount = 0;
-        setLive({ tokens: [] });
+        const activeName = engine.modelName;
+        setLive({ modelName: activeName, text: "" });
         const r = await engine.send(text, {
           signal: ctl.signal,
           onToken: (t) => {
             acc += t;
             setStatus((s) => ({ ...s, tokens: s.tokens + 1, tps: (s.tokens + 1) / Math.max(0.05, (Date.now() - s.t0) / 1000) }));
-            // Flush completed blocks by block index (never raw string offsets after formatMathMarkdown!)
-            const blocks = lexBlocks(acc).filter((b) => b.type !== "space");
-            if (fencesBalanced(acc) && blocks.length > flushedCount + 1) {
-              const ready = blocks.slice(flushedCount, -1);
-              if (ready.length) {
-                addTokens(ready);
-                flushedCount = blocks.length - 1;
-              }
-            }
-            setLive({ tokens: blocks.slice(flushedCount) });
+            setLive({ modelName: engine.modelName, text: acc });
           },
         });
         const finalSource = acc || r.text || "";
-        const finalBlocks = lexBlocks(finalSource).filter((b) => b.type !== "space");
-        const remaining = finalBlocks.slice(flushedCount);
-        if (remaining.length) addTokens(remaining);
-        add(h(Text, { color: "gray" }, `${r.stats.route ? "→ " + r.stats.route + " · " : ""}${r.stats.tokens} tok · ${r.stats.tokPerSec} tok/s · ${r.stats.elapsedSec}s${r.stats.stopped ? " · stopped" : ""}`));
+        const statsLine = `${r.stats.route ? "→ " + r.stats.route + " · " : ""}${r.stats.tokens} tok · ${r.stats.tokPerSec} tok/s · ${r.stats.elapsedSec}s${r.stats.stopped ? " · stopped" : ""}`;
+        add((w) => assistantBlock(engine.modelName, finalSource, statsLine, w));
         lastReply.current = r.text;
         if (r.fellBackFrom) {
           add(h(Text, { color: "yellow" }, `⚠ ${r.fellBackFrom} is unavailable (${r.fallbackReason}) — answered by ${engine.modelName}; it stays your brain until /model`));
@@ -301,10 +357,10 @@ function App({ engine, initialItems, onExit, initialCompare = null, copySelect =
 
   useEffect(() => {
     if (restartPending && !busy) {
-      const t = setTimeout(() => { onRestart(); quit(); }, 1200);
+      const t = setTimeout(() => { onRestart(compareSpec); quit(); }, 1200);
       return () => clearTimeout(t);
     }
-  }, [restartPending, busy, onRestart, quit]);
+  }, [restartPending, busy, onRestart, quit, compareSpec]);
 
   useEffect(() => {
     if (!busy && !paused && !picker && queue.length) {
@@ -321,7 +377,11 @@ function App({ engine, initialItems, onExit, initialCompare = null, copySelect =
     try {
       if (c === "/help") addMd(HELP);
       else if (c === "/exit" || c === "/quit") await quit();
-      else if (c === "/remote") {
+      else if (c === "/restart" || c === "/reload") {
+        add(h(Text, { color: "cyan" }, `↻ restarting session ${engine.chat.id}…`));
+        onRestart(compareSpec);
+        await quit();
+      } else if (c === "/remote") {
         if (!arg) { setNotice("usage: /remote <http(s)://host/v1|model>"); return; }
         setCompareSpec(null);
         await engine.setModel(arg);
@@ -442,15 +502,15 @@ function App({ engine, initialItems, onExit, initialCompare = null, copySelect =
         await engine.setSystem(item.value);
         setNotice("system preset set");
       }
-      if (p.kind === "history") {
+      if ( p.kind === "history") {
         await engine.resume(item.value);
         setItems([]);
         add(h(Text, { color: "gray" }, `Resumed ${engine.chat.id} — ${engine.chat.title}`));
         for (const m of engine.chat.messages) {
           if (m.role === "user") { add((w) => userBlock(m.text, m.attachedFiles, w)); add(h(Box, { height: 1 })); }
-          else if (m.role === "assistant") { add(modelHeader(m.model || engine.modelName)); addMd(m.text); }
+          else if (m.role === "assistant") { add((w) => assistantBlock(m.model || engine.modelName, m.text, null, w)); }
           else if (m.role === "compare") {
-            for (const r of m.results) { add(modelHeader(r.model)); addMd(r.error ? "**ERROR** " + r.error : r.text); }
+            add((w) => compareBlock(m.results, w));
           }
         }
       }
@@ -593,7 +653,7 @@ function App({ engine, initialItems, onExit, initialCompare = null, copySelect =
   // ---------- live region ----------
   const now = Date.now();
   const liveNodes = [];
-  if (live?.compare && live.lanes.length > 3) {
+  if (live?.compare && live.lanes.length > 6) {
     const running = live.lanes.filter((l) => !l.done);
     liveNodes.push(h(Text, { key: "cs", color: "gray" }, `compare · ${live.lanes.length - running.length}/${live.lanes.length} done — finished answers print above as they arrive`));
     const nameW = Math.min(Math.max(...live.lanes.map((x) => x.name.length)), Math.max(20, width - 24));
@@ -611,20 +671,23 @@ function App({ engine, initialItems, onExit, initialCompare = null, copySelect =
     }
   } else if (live?.compare) {
     const n = Math.max(1, live.lanes.length);
-    const cols = Math.min(n, Math.max(1, Math.floor(width / 28)));
-    const colWidth = Math.floor(width / cols);
+    const gap = 1;
+    const maxCols = Math.min(n, Math.max(1, Math.floor((width + gap) / (28 + gap))));
+    const totalRows = Math.ceil(n / maxCols);
+    const perRow = Math.ceil(n / totalRows);
+    const colWidth = Math.max(20, Math.floor((width - gap * (perRow - 1)) / perRow));
     const budget = Math.max(3, rows - 5 - 6);
-    const shown = live.lanes.slice(0, cols * Math.max(1, Math.floor(budget / 4)));
-    const perRow = cols, laneRows = Math.ceil(shown.length / perRow);
+    const shown = live.lanes.slice(0, perRow * Math.max(1, Math.floor(budget / 4)));
+    const laneRows = Math.ceil(shown.length / perRow);
     const laneH = Math.max(1, Math.floor(budget / laneRows) - 2);
     const grid = [];
     for (let r = 0; r < laneRows; r++) {
       grid.push(
         h(
           Box,
-          { key: "r" + r },
+          { key: "r" + r, flexDirection: "row", gap },
           ...shown.slice(r * perRow, (r + 1) * perRow).map((l, i) => {
-            const cw = Math.max(16, colWidth - 4);
+            const cw = Math.max(16, colWidth - 3);
             const waitSec = ((now - (l.startedAt || live.startedAt || now)) / 1000).toFixed(1);
             const raw = l.text || (l.done ? (l.result?.error ? "**ERROR:** " + l.result.error : "") : `_waiting ${waitSec}s…_`);
             const body = renderTerminalMarkdown(raw, { width: cw, color: true }).split("\n");
@@ -632,7 +695,18 @@ function App({ engine, initialItems, onExit, initialCompare = null, copySelect =
             const vis = body.slice(-laneH);
             return h(
               Box,
-              { key: i, width: colWidth, flexDirection: "column", paddingRight: 1 },
+              {
+                key: i,
+                width: colWidth,
+                flexDirection: "column",
+                borderStyle: "single",
+                borderLeft: true,
+                borderRight: false,
+                borderTop: false,
+                borderBottom: false,
+                borderColor: l.result?.error ? "red" : laneColor(l.name),
+                paddingLeft: 1,
+              },
               h(Text, { bold: true, color: l.result?.error ? "red" : laneColor(l.name), wrap: "truncate" }, (l.done ? "✓ " : SPIN[spin % 10] + " ") + l.name),
               above ? h(Text, { color: "gray", wrap: "truncate" }, `… (${above} lines above)`) : null,
               h(Text, { wrap: "truncate" }, vis.join("\n")),
@@ -645,16 +719,29 @@ function App({ engine, initialItems, onExit, initialCompare = null, copySelect =
       grid.push(h(Text, { key: "more", color: "gray" }, `+${live.lanes.length - shown.length} more lanes running · ${live.lanes.filter((l) => l.done).length}/${live.lanes.length} done`));
     }
     liveNodes.push(...grid);
-  } else if (live && (live.tokens?.length || live.text)) {
-    const rendered = live.tokens ? renderTokens(live.tokens, { width: Math.max(20, width - 2), color: true }) : renderTerminalMarkdown(live.text, { width: Math.max(20, width - 2), color: true });
-    if (rendered) {
-      const lines = rendered.split("\n");
-      const cap = Math.max(3, rows - 8);
-      if (lines.length > cap) {
-        liveNodes.push(h(Text, { key: "la", color: "gray" }, `… (${lines.length - cap} lines above)`));
-      }
-      liveNodes.push(h(Text, { key: "lt" }, lines.slice(-cap).join("\n")));
-    }
+  } else if (live && (live.text || live.modelName)) {
+    const rendered = live.text ? renderTerminalMarkdown(live.text, { width: Math.max(20, width - 4), color: true }) : "";
+    const lines = rendered ? rendered.split("\n") : [];
+    const cap = Math.max(3, rows - 9);
+    liveNodes.push(
+      h(
+        Box,
+        {
+          key: "live-bot",
+          flexDirection: "column",
+          borderStyle: "single",
+          borderLeft: true,
+          borderRight: false,
+          borderTop: false,
+          borderBottom: false,
+          borderColor: laneColor(live.modelName || engine.modelName),
+          paddingLeft: 1,
+        },
+        modelHeader(live.modelName || engine.modelName),
+        lines.length > cap ? h(Text, { color: "gray" }, `… (${lines.length - cap} lines above)`) : null,
+        rendered ? h(Text, null, lines.slice(-cap).join("\n")) : null,
+      ),
+    );
   }
 
   const elapsed = busy ? ((Date.now() - status.t0) / 1000).toFixed(1) : "0";
@@ -742,13 +829,9 @@ export function initialItemsFor(engine) {
       initialItems.push({ key: k(), node: (w) => userBlock(m.text, m.attachedFiles, w) });
       initialItems.push({ key: k(), node: h(Box, { height: 1 }) });
     } else if (m.role === "assistant") {
-      initialItems.push({ key: k(), node: modelHeader(m.model || engine.modelName) });
-      initialItems.push({ key: k(), node: md(m.text) });
+      initialItems.push({ key: k(), node: (w) => assistantBlock(m.model || engine.modelName, m.text, null, w) });
     } else if (m.role === "compare") {
-      for (const r of m.results) {
-        initialItems.push({ key: k(), node: modelHeader(r.model) });
-        initialItems.push({ key: k(), node: md(r.error ? "**ERROR** " + r.error : r.text) });
-      }
+      initialItems.push({ key: k(), node: (w) => compareBlock(m.results, w) });
     }
   }
   return initialItems;
@@ -756,14 +839,26 @@ export function initialItemsFor(engine) {
 
 export function startTui(engine, io = {}, { compare = false } = {}) {
   assertController(engine);
-  const initialCompare = compare && engine.compareDefaults ? { mode: "auto", targets: engine.compareDefaults() } : null;
+  let restoredCompare = null;
+  if (process.env.CHAT_RESTART_COMPARE) {
+    try { restoredCompare = JSON.parse(process.env.CHAT_RESTART_COMPARE); } catch {}
+    delete process.env.CHAT_RESTART_COMPARE;
+  }
+  const initialCompare = restoredCompare ?? (compare && engine.compareDefaults ? { mode: "auto", targets: engine.compareDefaults() } : null);
   const copySelect = io.stdout ? null : { out: process.stdout };
-  let restart = false;
+  let restart = false, restartCompare = null;
   const inst = render(
-    h(App, { engine, initialItems: initialItemsFor(engine), onExit: () => {}, initialCompare, copySelect, onRestart: () => { restart = true; } }),
+    h(App, {
+      engine,
+      initialItems: initialItemsFor(engine),
+      onExit: () => {},
+      initialCompare,
+      copySelect,
+      onRestart: (cmp) => { restart = true; restartCompare = cmp ?? null; },
+    }),
     { exitOnCtrlC: false, patchConsole: false, ...io },
   );
-  return inst.waitUntilExit().then(() => ({ restart }));
+  return inst.waitUntilExit().then(() => ({ restart, compareSpec: restartCompare }));
 }
 
 export { App };

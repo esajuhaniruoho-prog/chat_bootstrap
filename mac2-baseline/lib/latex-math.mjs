@@ -64,7 +64,7 @@ export function latexToUnicode(src) {
         out += [...A].length === 1 ? A + ACCENT[name] : `${A}${ACCENT[name]}`;
       } else if (name === "mathbb") {
         const [a, i1] = arg(s, i); i = i1; out += [...a].map((ch) => BB[ch] || ch).join("");
-      } else if (["text", "mathrm", "mathbf", "mathit", "operatorname", "textbf", "textit", "mathsf", "mathcal", "mathscr", "mathfrak", "boldsymbol", "boxed"].includes(name)) {
+      } else if (["text", "mathrm", "mathbf", "mathit", "operatorname", "textbf", "textit", "mathsf", "mathcal", "mathscr", "mathfrak", "boldsymbol", "boxed", "underbrace", "overbrace"].includes(name)) {
         const [a, i1] = arg(s, i); i = i1; out += latexToUnicode(a);
       } else if (/^(sin|cos|tan|cot|sec|csc|arcsin|arccos|arctan|log|ln|exp|lim|max|min|sinh|cosh|tanh|det|arg)$/.test(name)) {
         const nxt = s.slice(i).replace(/^ +/, "")[0] || "";

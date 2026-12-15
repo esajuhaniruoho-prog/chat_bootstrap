@@ -71,12 +71,19 @@ if (args.once) {
 
 if (process.stdin.isTTY && process.stdout.isTTY) {
   const { startTui } = await import("./lib/tui.mjs");
-  const { restart } = await startTui(engine, {}, { compare: !!args.compare });
+  const { restart, compareSpec } = await startTui(engine, {}, { compare: !!args.compare });
   if (restart) {
     await engine.dispose();
     const { spawnSync } = await import("node:child_process");
     const rest = process.argv.slice(2).filter((a, i, all) => a !== "--resume" && all[i - 1] !== "--resume" && a !== "--compare");
-    const r = spawnSync(process.execPath, [process.argv[1], ...rest, "--resume", engine.chat.id, ...(args.compare ? ["--compare"] : [])], { stdio: "inherit" });
+    const env = { ...process.env };
+    if (compareSpec) env.CHAT_RESTART_COMPARE = JSON.stringify(compareSpec);
+    else delete env.CHAT_RESTART_COMPARE;
+    const r = spawnSync(
+      process.execPath,
+      [process.argv[1], ...rest, "--resume", engine.chat.id, ...(args.compare && !compareSpec ? ["--compare"] : [])],
+      { stdio: "inherit", env },
+    );
     process.exit(r.status ?? 0);
   }
   resumeHint();

@@ -77,10 +77,14 @@ export function listCachedMlxModels(cacheDir = hfHubCacheDir()) {
     if (!isMlx) continue;
 
     let supportsEnableThinking = false;
-    try {
-      const tokCfg = fs.readFileSync(path.join(snapPath, "tokenizer_config.json"), "utf8");
-      supportsEnableThinking = tokCfg.includes("enable_thinking");
-    } catch {}
+    for (const tf of ["tokenizer_config.json", "chat_template.jinja"]) {
+      try {
+        if (fs.readFileSync(path.join(snapPath, tf), "utf8").includes("enable_thinking")) {
+          supportsEnableThinking = true;
+          break;
+        }
+      } catch {}
+    }
 
     const st = fs.statSync(snapPath);
     found.push({

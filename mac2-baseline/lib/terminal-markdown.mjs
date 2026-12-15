@@ -47,16 +47,20 @@ function inline(tokens = [], c) {
  * ANSI-aware word wrap that preserves active SGR color/style codes across line breaks
  * and hard-wraps unbroken tokens wider than `width`.
  */
-export function wrap(text, width, indent = "", firstIndent = "") {
+export function wrap(text, width, indent = "", firstIndent = "", { preserveLeading = false } = {}) {
   width = Math.max(8, width);
   const out = [];
-  const rawParas = String(text).split(/\r?\n/);
+  const rawParas = String(text).replace(/\t/g, "    ").split(/\r?\n/);
 
   for (let pi = 0; pi < rawParas.length; pi++) {
     const firstPre = pi === 0 ? firstIndent : indent;
     const nextPre = indent;
-    const words = rawParas[pi].split(/(\s+)/);
-    let curPre = firstPre;
+    const rawLine = rawParas[pi];
+    const leadMatch = preserveLeading ? rawLine.match(/^( +)/) : null;
+    const leadSpaces = leadMatch ? leadMatch[1] : "";
+    const bodyLine = leadMatch ? rawLine.slice(leadSpaces.length) : rawLine;
+    const words = bodyLine.split(/(\s+)/);
+    let curPre = firstPre + leadSpaces;
     let line = curPre;
     let len = visibleLength(curPre);
     let activeCodes = [];
@@ -77,7 +81,7 @@ export function wrap(text, width, indent = "", firstIndent = "") {
     const pushLine = (trimmed) => {
       const clean = trimmed ? line.replace(/[ \t]+$/, "") : line;
       out.push(activeCodes.length ? clean + RESET : clean);
-      curPre = nextPre;
+      curPre = nextPre + leadSpaces;
       line = curPre + activeCodes.join("");
       len = visibleLength(curPre);
     };
@@ -159,14 +163,16 @@ function block(t, width, c, depth = 0) {
       return (marks[t.depth] || ((s) => s))(S.bold(wrap(txt, width), c), c)
         + (t.depth === 1 ? "\n" + S.gray("═".repeat(Math.min(width, visibleLength(txt))), c) : "");
     }
-    case "paragraph": return wrap(inline(t.tokens, c), width);
-    case "text": return wrap(t.tokens ? inline(t.tokens, c) : decode(t.text), width);
+    case "paragraph": return wrap(inline(t.tokens, c), width, "", "", { preserveLeading: true });
+    case "text": return wrap(t.tokens ? inline(t.tokens, c) : decode(t.text), width, "", "", { preserveLeading: true });
     case "code": {
-      const lines = t.text.replace(/\n$/, "").split("\n");
+      const lines = t.text.replace(/\t/g, "    ").replace(/\n$/, "").split("\n");
       const inner = Math.max(10, Math.min(width - 4, Math.max(...lines.map((l) => visibleLength(l)), visibleLength(t.lang || "") + 2)));
       const label = t.lang ? ` ${t.lang} ` : "";
       const top = S.gray("┌─" + label + "─".repeat(Math.max(0, inner + 1 - visibleLength(label))) + "┐", c);
-      const body = lines.flatMap((l) => wrap(l, inner).split("\n")).map((l) => S.gray("│ ", c) + S.yellow(l, c) + " ".repeat(Math.max(0, inner - visibleLength(l))) + S.gray(" │", c));
+      const body = lines
+        .flatMap((l) => wrap(l, inner, "", "", { preserveLeading: true }).split("\n"))
+        .map((l) => S.gray("│ ", c) + S.yellow(l, c) + " ".repeat(Math.max(0, inner - visibleLength(l))) + S.gray(" │", c));
       return [top, ...body, S.gray("└" + "─".repeat(inner + 2) + "┘", c)].join("\n");
     }
     case "blockquote": {
@@ -177,11 +183,12 @@ function block(t, width, c, depth = 0) {
       return t.items.map((it, i) => {
         const bullet = t.ordered ? `${(t.start || 1) + i}.` : ["•", "◦", "▪"][depth % 3];
         const check = it.task ? (it.checked ? "☑ " : "☐ ") : "";
-        const pre = "  ".repeat(depth) + bullet + " ";
+        const pre = "  ".repeat(depth + 1) + bullet + " ";
         const ind = " ".repeat(visibleLength(pre));
         const parts = it.tokens.map((x, xi) => {
           if (x.type === "list") return block(x, width, c, depth + 1);
-          const body = (xi === 0 ? check : "") + (x.tokens ? inline(x.tokens, c) : decode(x.text || ""));
+          const rawBody = (xi === 0 ? check : "") + (x.tokens ? inline(x.tokens, c) : decode(x.text || ""));
+          const body = xi > 0 ? rawBody.replace(/^ +/, "") : rawBody;
           return wrap(body, width, ind, xi === 0 ? pre : ind);
         });
         return parts.join("\n");

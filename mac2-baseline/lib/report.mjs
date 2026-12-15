@@ -1,9 +1,9 @@
 // /fix — report an issue from the chat to the coding agent session and auto-restart when fixed.
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
+import { ROOT } from "./runtime.mjs";
 
-export const reportsDir = () => process.env.CHAT_REPORTS_DIR || path.join(os.homedir(), ".cache", "mac2-chat", "reports");
+export const reportsDir = () => process.env.CHAT_REPORTS_DIR || path.join(ROOT, "reports");
 const sub = (d) => { const p = path.join(reportsDir(), d); fs.mkdirSync(p, { recursive: true }); return p; };
 const stamp = () => new Date().toISOString().replace(/[-:]/g, "").replace(/\..*/, "").replace("T", "-");
 

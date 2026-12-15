@@ -479,6 +479,7 @@ async function streamOpenAI(lane, prompt, ctx, push) {
   const messages = [...(ctx.systemPrompt ? [{ role: "system", content: ctx.systemPrompt }] : []), ...(ctx.history || []), { role: "user", content: prompt }];
   const timeout = AbortSignal.timeout((ctx.remoteTimeoutSec || 300) * 1000);
   const signal = ctx.signal ? AbortSignal.any([ctx.signal, timeout]) : timeout;
+  const isMlx = lane.isMlx || lane.tag === "mlx" || String(lane.tag || "").startsWith("mlx:");
   const res = await fetch(lane.url.replace(/\/$/, "") + "/chat/completions", {
     method: "POST",
     signal,
@@ -489,6 +490,7 @@ async function streamOpenAI(lane, prompt, ctx, push) {
       stream: true,
       temperature: ctx.temperature ?? DEFAULTS.temperature,
       max_tokens: ctx.maxTokens ?? DEFAULTS.maxTokens,
+      ...(isMlx && process.env.MLX_THINK !== "1" ? { chat_template_kwargs: { enable_thinking: false } } : {}),
     }),
   });
   if (!res.ok) throw new Error(`${res.status} ${(await res.text()).slice(0, 300)}`);

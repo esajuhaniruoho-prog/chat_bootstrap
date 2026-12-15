@@ -561,6 +561,7 @@ const CMDS = {
   "/compcomb": "compare + auto-combine",
   "/new": "new chat",
   "/export": "download .md transcript",
+  "/restart": "reload UI keeping this chat",
   "/system": "edit system prompt",
   "/temp": "set temperature (/temp 0.6)",
 };
@@ -584,6 +585,7 @@ function runSlash(c) {
     "/compcomb": () => { $("autoCombine").checked = true; if (!compareOn) { if (!lanes.length) lanes = [...(info.compareDefaults || [])]; setCompare(true); } },
     "/new": () => $("newChat").click(),
     "/export": () => $("export").click(),
+    "/restart": () => location.reload(),
     "/system": () => { $("systemSelect").value = "__edit"; $("systemSelect").dispatchEvent(new Event("change")); },
   })[c]?.();
 }
