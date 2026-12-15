@@ -115,6 +115,9 @@ await test("cross-session prompt history, underscore IDs & macOS .command resume
     assert.ok(url?.startsWith("file://") && url.endsWith(`resume-${a.id}.command`), `unexpected launcher URL: ${url}`);
     const launcherFile = fileURLToPath(url);
     assert.ok((fs.statSync(launcherFile).mode & 0o111) !== 0, "launcher must be executable");
+    const body = fs.readFileSync(launcherFile, "utf8");
+    assert.ok(!/^exec\s+".*chat\.mjs"/m.test(body), "must not exec chat.mjs directly or Terminal.app exits on /quit");
+    assert.ok(body.includes('exec "${SHELL:-/bin/zsh}" -il'), "must drop into interactive login shell after chat exits");
   }
   const b = store.newChat();
   b.messages.push(

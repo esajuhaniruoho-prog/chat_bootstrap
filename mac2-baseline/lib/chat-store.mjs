@@ -24,14 +24,24 @@ const launcherPath = (id, dir = CHATS_DIR()) => path.join(dir, "launchers", `res
 
 export const chatExists = (id, dir = CHATS_DIR()) => validId(id) && fs.existsSync(file(id, dir));
 
-export function writeResumeLauncher(id, dir = CHATS_DIR()) {
+export function writeResumeLauncher(id, dir = CHATS_DIR(), cwd = process.cwd()) {
   if (!validId(id) || process.platform !== "darwin") return null;
   try {
     const p = launcherPath(id, dir);
     fs.mkdirSync(path.dirname(p), { recursive: true });
     const chatScript = path.join(ROOT, "chat.mjs");
     const q = (s) => `"${String(s).replace(/(["\\$`])/g, "\\$1")}"`;
-    const script = `#!/bin/bash\nclear\nexec ${q(process.execPath)} ${q(chatScript)} --resume ${q(id)}\n`;
+    // Run chat.mjs as a foreground child (NOT exec) and then exec an interactive login shell
+    // so quitting chat leaves the Terminal.app window open at a live shell prompt instead of hitting
+    // Terminal.app's `.command ; exit;` auto-close.
+    const script = [
+      "#!/bin/bash",
+      `cd ${q(cwd)} 2>/dev/null || cd "$HOME" || exit 1`,
+      "printf '\\033[2J\\033[3J\\033[H'",
+      `${q(process.execPath)} ${q(chatScript)} --resume ${q(id)}`,
+      'exec "${SHELL:-/bin/zsh}" -il',
+      "",
+    ].join("\n");
     fs.writeFileSync(p, script, { mode: 0o755 });
     fs.chmodSync(p, 0o755);
     return pathToFileURL(p).href;
