@@ -1,14 +1,15 @@
 // JSON conversation persistence under chats/.
 import fs from "node:fs";
 import path from "node:path";
-import { CHATS_DIR } from "./runtime.mjs";
+import { pathToFileURL } from "node:url";
+import { CHATS_DIR, ROOT } from "./runtime.mjs";
 
 export const ID_RE = /^[a-zA-Z0-9_-]+$/;
 export const validId = (id) => typeof id === "string" && ID_RE.test(id);
 
 export function newId() {
-  const d = new Date().toISOString().replace(/[-:]/g, "").replace(/\..*/, "").replace("T", "-");
-  return `${d}-${Math.random().toString(36).slice(2, 6)}`;
+  const d = new Date().toISOString().replace(/[-:]/g, "").replace(/\..*/, "").replace("T", "_");
+  return `${d}_${Math.random().toString(36).slice(2, 6)}`;
 }
 
 export function newChat({ model = null, remoteUrl = null, systemPrompt = null } = {}) {
@@ -19,6 +20,25 @@ export function newChat({ model = null, remoteUrl = null, systemPrompt = null } 
 }
 
 const file = (id, dir = CHATS_DIR()) => path.join(dir, `${id}.json`);
+const launcherPath = (id, dir = CHATS_DIR()) => path.join(dir, "launchers", `resume-${id}.command`);
+
+export const chatExists = (id, dir = CHATS_DIR()) => validId(id) && fs.existsSync(file(id, dir));
+
+export function writeResumeLauncher(id, dir = CHATS_DIR()) {
+  if (!validId(id) || process.platform !== "darwin") return null;
+  try {
+    const p = launcherPath(id, dir);
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    const chatScript = path.join(ROOT, "chat.mjs");
+    const q = (s) => `"${String(s).replace(/(["\\$`])/g, "\\$1")}"`;
+    const script = `#!/bin/bash\nclear\nexec ${q(process.execPath)} ${q(chatScript)} --resume ${q(id)}\n`;
+    fs.writeFileSync(p, script, { mode: 0o755 });
+    fs.chmodSync(p, 0o755);
+    return pathToFileURL(p).href;
+  } catch {
+    return null;
+  }
+}
 
 export function saveChat(chat, dir = CHATS_DIR()) {
   if (!validId(chat.id)) throw new Error("invalid chat id");
@@ -32,6 +52,7 @@ export function saveChat(chat, dir = CHATS_DIR()) {
   const tmp = `${target}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(chat, null, 2));
   fs.renameSync(tmp, target);
+  if (chat.messages?.length) writeResumeLauncher(chat.id, dir);
   return chat;
 }
 
@@ -42,7 +63,7 @@ export function loadChat(id, dir = CHATS_DIR()) {
 
 export function deleteChat(id, dir = CHATS_DIR()) {
   if (!validId(id)) throw new Error("invalid chat id");
-  for (const f of [file(id, dir), path.join(dir, `${id}.md`)]) {
+  for (const f of [file(id, dir), path.join(dir, `${id}.md`), launcherPath(id, dir)]) {
     try { fs.unlinkSync(f); } catch {}
   }
 }

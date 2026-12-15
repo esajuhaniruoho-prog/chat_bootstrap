@@ -3,9 +3,9 @@ import { fileReport, watchReplies } from "./report.mjs";
 import { startCopyOnSelect } from "./copy-select.mjs";
 import React from "react";
 import fsKeylog from "node:fs";
-import { render, Box, Text, Static, useInput, usePaste, useApp, useWindowSize, useStdout } from "ink";
+import { render, Box, Text, Static, useInput, usePaste, useApp, useWindowSize, useStdout, useStdin } from "ink";
 import { lexBlocks, renderTokens, renderTerminalMarkdown, wrap } from "./terminal-markdown.mjs";
-import { listChats, deleteChat } from "./chat-store.mjs";
+import { listChats, deleteChat, chatExists, latestChatId } from "./chat-store.mjs";
 import {
   slashMatches,
   atMatches,
@@ -199,6 +199,11 @@ function App({ engine, initialItems, onExit, initialCompare = null, copySelect =
   const [picker, setPicker] = useState(null);
   const [compareSpec, setCompareSpec] = useState(initialCompare);
   const [notice, setNotice] = useState("");
+  const [recentChats, setRecentChats] = useState(() =>
+    engine.chat?.messages?.length ? [] : listChats().filter((c) => c.count > 0 && c.id !== engine.chat?.id).slice(0, 5),
+  );
+  const [recentOpen, setRecentOpen] = useState(() => !engine.chat?.messages?.length);
+  const [recentIdx, setRecentIdx] = useState(-1);
 
   const reportIds = useRef(new Set());
   const [restartPending, setRestartPending] = useState(false);
@@ -233,6 +238,7 @@ function App({ engine, initialItems, onExit, initialCompare = null, copySelect =
   const lastReply = useRef("");
 
   const { stdout } = useStdout();
+  const { stdin } = useStdin();
   const [epoch, setEpoch] = useState(0);
   const firstSize = useRef(true);
   useEffect(() => {
@@ -252,9 +258,10 @@ function App({ engine, initialItems, onExit, initialCompare = null, copySelect =
 
   const quit = useCallback(async () => {
     abortRef.current?.abort();
+    try { stdout.write("\x1b[?1000l\x1b[?1006l"); } catch {}
     exit();
     onExit?.();
-  }, [exit, onExit]);
+  }, [exit, onExit, stdout]);
 
   const combineStep = async (brain, ctl) => {
     let acc = "";
@@ -388,6 +395,44 @@ function App({ engine, initialItems, onExit, initialCompare = null, copySelect =
     }
   }, [busy, paused, queue, picker, runTurn]);
 
+  const choose = useCallback(async (p, item, del) => {
+    if (del && p.kind === "history") {
+      deleteChat(item.value);
+      const nextItems = p.items.filter((x) => x.value !== item.value);
+      setPicker(nextItems.length ? { ...p, items: nextItems, index: Math.min(p.index, nextItems.length - 1) } : null);
+      return;
+    }
+    setPicker(null);
+    try {
+      if (p.kind === "model") {
+        setCompareSpec(null);
+        setNotice("loading " + item.value + "…");
+        await engine.setModel(item.value);
+        setNotice("brain: " + engine.modelName + " (compare off)");
+      }
+      if (p.kind === "system") {
+        await engine.setSystem(item.value);
+        setNotice("system preset set");
+      }
+      if (p.kind === "history") {
+        await engine.resume(item.value);
+        setRecentOpen(false);
+        setItems([]);
+        setEpoch((e) => e + 1);
+        add(h(Text, { color: "gray" }, `Resumed ${engine.chat.id} — ${engine.chat.title}`));
+        for (const m of engine.chat.messages) {
+          if (m.role === "user") { add((w) => userBlock(m.text, m.attachedFiles, w)); add(h(Box, { height: 1 })); }
+          else if (m.role === "assistant") { add((w) => assistantBlock(m.model || engine.modelName, m.text, null, w)); }
+          else if (m.role === "compare") {
+            add((w) => compareBlock(m.results, w));
+          }
+        }
+      }
+    } catch (e) {
+      setNotice("Error: " + (e?.message || e));
+    }
+  }, [add, addMd]);
+
   const command = useCallback(async (line) => {
     const [cmd, ...rest] = line.trim().split(/\s+/);
     const arg = line.trim().slice(cmd.length).trim();
@@ -422,8 +467,11 @@ function App({ engine, initialItems, onExit, initialCompare = null, copySelect =
         setNotice(`compcomb: ${t.join("  ⇆  ")}  → ⊕ combined by ${engine.modelName}  (/compcomb off)`);
       } else if (c === "/clear") {
         await engine.reset();
-        setItems([]);
-        add(h(Text, { color: "gray" }, `New session ${engine.chat.id}`));
+        setItems([{ key: "hdr" + keyN.current++, node: h(Text, { color: "gray" }, `New session ${engine.chat.id}`) }]);
+        setEpoch((e) => e + 1);
+        setRecentChats(listChats().filter((x) => x.count > 0 && x.id !== engine.chat?.id).slice(0, 5));
+        setRecentOpen(true);
+        setRecentIdx(-1);
       } else if (c === "/temp") {
         const v = Number(rest[0]);
         if (v >= 0 && v <= 2) { engine.temperature = v; setNotice(`temperature = ${v}`); } else setNotice("usage: /temp <0..2>");
@@ -455,10 +503,25 @@ function App({ engine, initialItems, onExit, initialCompare = null, copySelect =
         const named = engine.laneNames ? await engine.laneNames(ms).catch(() => ms) : ms;
         const labels = ms.map((m, i) => (named[i] && named[i] !== m && !named[i].startsWith("#") ? named[i] : m));
         setPicker({ kind: "model", title: "Switch model", index: Math.max(0, ms.indexOf(engine.spec)), items: ms.map((m, i) => ({ label: labels[i], value: m })) });
-      } else if (c === "/history") {
+      } else if (c === "/history" || c === "/resume") {
+        if (c === "/resume" && arg && chatExists(arg)) {
+          setRecentOpen(false);
+          await choose({ kind: "history", items: [] }, { value: arg });
+          return;
+        }
         const cs = listChats();
         if (!cs.length) setNotice("no saved chats");
-        else setPicker({ kind: "history", title: "Resume chat (d = delete)", index: 0, items: cs.map((x) => ({ label: `${x.updatedAt?.slice(0, 16)}  ${x.title}  (${x.count})`, value: x.id })) });
+        else {
+          setPicker({
+            kind: "history",
+            title: "Resume chat — double-click row or Enter  (d = delete)",
+            index: 0,
+            items: cs.map((x) => ({
+              label: `${x.id}  ·  ${(x.updatedAt || "").replace("T", " ").slice(0, 16)}  ·  ${x.title}  (${x.count})`,
+              value: x.id,
+            })),
+          });
+        }
       } else if (c === "/compare") {
         let mode = "auto", targets = rest;
         if (rest[0] === "off") { setCompareSpec(null); setNotice("compare off"); return; }
@@ -484,7 +547,7 @@ function App({ engine, initialItems, onExit, initialCompare = null, copySelect =
     } catch (e) {
       setNotice("Error: " + (e?.message || e));
     }
-  }, [quit, add, addMd, notice]);
+  }, [quit, add, addMd, notice, choose, compareSpec, onRestart]);
 
   const submit = useCallback((raw) => {
     const text = raw.replace(/\s+$/, "");
@@ -493,49 +556,16 @@ function App({ engine, initialItems, onExit, initialCompare = null, copySelect =
     histIdx.current = -1;
     setInput("");
     setCursor(0);
-    const t = text.trim().toLowerCase();
+    setRecentOpen(false);
+    const trimmed = text.trim();
+    const t = trimmed.toLowerCase();
     if (t === "quit" || t === "exit") return quit();
-    if (text.trim().startsWith("/")) return command(text.trim());
+    if (trimmed.startsWith("/")) return command(trimmed);
+    if (chatExists(trimmed)) return choose({ kind: "history", items: [] }, { value: trimmed });
     setPaused(false);
     if (busy) setQueue((q) => [...q, text]);
     else runTurn(text);
-  }, [busy, paused, command, runTurn, quit]);
-
-  const choose = useCallback(async (p, item, del) => {
-    if (del && p.kind === "history") {
-      deleteChat(item.value);
-      const nextItems = p.items.filter((x) => x.value !== item.value);
-      setPicker(nextItems.length ? { ...p, items: nextItems, index: Math.min(p.index, nextItems.length - 1) } : null);
-      return;
-    }
-    setPicker(null);
-    try {
-      if (p.kind === "model") {
-        setCompareSpec(null);
-        setNotice("loading " + item.value + "…");
-        await engine.setModel(item.value);
-        setNotice("brain: " + engine.modelName + " (compare off)");
-      }
-      if (p.kind === "system") {
-        await engine.setSystem(item.value);
-        setNotice("system preset set");
-      }
-      if ( p.kind === "history") {
-        await engine.resume(item.value);
-        setItems([]);
-        add(h(Text, { color: "gray" }, `Resumed ${engine.chat.id} — ${engine.chat.title}`));
-        for (const m of engine.chat.messages) {
-          if (m.role === "user") { add((w) => userBlock(m.text, m.attachedFiles, w)); add(h(Box, { height: 1 })); }
-          else if (m.role === "assistant") { add((w) => assistantBlock(m.model || engine.modelName, m.text, null, w)); }
-          else if (m.role === "compare") {
-            add((w) => compareBlock(m.results, w));
-          }
-        }
-      }
-    } catch (e) {
-      setNotice("Error: " + (e?.message || e));
-    }
-  }, [add, addMd]);
+  }, [busy, paused, command, runTurn, quit, choose]);
 
   usePaste((text) => {
     if (picker) return;
@@ -589,7 +619,8 @@ function App({ engine, initialItems, onExit, initialCompare = null, copySelect =
     if (key.escape) {
       if (busy) { abortRef.current?.abort(); return; }
       if (input) { setInput(""); setCursor(0); return; }
-      if (queue.length) { setQueue([]); setPaused(false); setNotice("queue cleared"); }
+      if (queue.length) { setQueue([]); setPaused(false); setNotice("queue cleared"); return; }
+      if (recentOpen) { setRecentOpen(false); return; }
       return;
     }
 
@@ -667,6 +698,116 @@ function App({ engine, initialItems, onExit, initialCompare = null, copySelect =
       setMenuIdx(0);
     }
   });
+
+  const showRecent = recentOpen && recentChats.length > 0 && !picker && !slashMenu.length && !fileMenu.length && !input && !busy && items.length <= 1;
+  const mouseActive = Boolean(picker || showRecent);
+  const inputLines = (input.slice(0, cursor) + (input[cursor] || " ") + input.slice(cursor + 1)).split("\n").length;
+  const cursorRowRef = useRef(0);
+  const lastClickRef = useRef({ target: "", index: -1, at: 0 });
+  const uiRef = useRef(null);
+  uiRef.current = { picker, showRecent, recentChats, recentIdx, choose, width, rows, notice, inputLines, itemsCount: items.length };
+
+  useEffect(() => {
+    if (!mouseActive || !stdin || !stdout?.isTTY) return;
+    cursorRowRef.current = 0;
+    try { stdout.write("\x1b[?1000h\x1b[?1006h\x1b[6n"); } catch {}
+    const onData = (chunk) => {
+      const s = String(chunk);
+      for (const m of s.matchAll(/\x1b\[(\d+);(\d+)R/g)) {
+        cursorRowRef.current = Number(m[1]);
+      }
+      for (const m of s.matchAll(/\x1b\[<(\d+);(\d+);(\d+)([Mm])/g)) {
+        const btn = Number(m[1]), mouseRow = Number(m[3]), isPress = m[4] === "M";
+        if (!isPress || (btn & 32)) continue;
+        const u = uiRef.current;
+        if (!u) continue;
+        if (btn === 64 || btn === 65) {
+          const delta = btn === 64 ? -1 : 1;
+          if (u.picker) setPicker((p) => p ? { ...p, index: Math.max(0, Math.min(p.items.length - 1, p.index + delta)) } : p);
+          else if (u.showRecent) setRecentIdx((idx) => Math.max(0, Math.min(u.recentChats.length - 1, (idx < 0 ? 0 : idx) + delta)));
+          continue;
+        }
+        if (btn !== 0) continue;
+        const composerLines = 2 + u.inputLines;
+        const noticeLines = u.notice ? 1 : 0;
+        if (u.picker) {
+          const visStart = Math.max(0, u.picker.index - 8);
+          const visItems = u.picker.items.slice(visStart, visStart + 16);
+          const compareFooter = u.picker.kind === "compare" ? 1 : 0;
+          const fullPreview = u.picker.items[u.picker.index]?.full
+            ? 2 + wrap(u.picker.items[u.picker.index].full, u.width - 6).split("\n").length
+            : 0;
+          const boxLines = 3 + visItems.length + compareFooter + fullPreview;
+          const statusRow = cursorRowRef.current > 0
+            ? Math.max(1, cursorRowRef.current - 1)
+            : Math.min(u.rows - 1, u.itemsCount + boxLines + noticeLines + composerLines + 1);
+          const boxBottomRow = statusRow - composerLines - noticeLines - 1;
+          const lastItemRow = boxBottomRow - 1 - compareFooter - fullPreview;
+          const firstItemRow = lastItemRow - (visItems.length - 1);
+          const rel = mouseRow - firstItemRow;
+          if (rel < 0 || rel >= visItems.length) continue;
+          const hitIdx = visStart + rel;
+          const now = Date.now();
+          const prev = lastClickRef.current;
+          const isDouble = prev.target === u.picker.kind && prev.index === hitIdx && (now - prev.at) <= 500;
+          lastClickRef.current = isDouble ? { target: "", index: -1, at: 0 } : { target: u.picker.kind, index: hitIdx, at: now };
+          if (u.picker.kind === "compare") {
+            if (isDouble) {
+              const targets = u.picker.checked.length ? u.picker.checked : [u.picker.items[hitIdx].value];
+              setPicker(null);
+              setCompareSpec({ mode: "auto", targets });
+              setNotice(`compare: ${targets.join("  ⇆  ")} — your next question goes to ${targets.length > 1 ? "these side by side" : "this one"} · /compare off to stop`);
+            } else {
+              const v = u.picker.items[hitIdx].value;
+              const c = u.picker.checked.includes(v) ? u.picker.checked.filter((x) => x !== v) : [...u.picker.checked, v];
+              setPicker({ ...u.picker, index: hitIdx, checked: c });
+            }
+          } else if (isDouble) {
+            const it = u.picker.items[hitIdx];
+            if (u.picker.kind === "system" && it.value === "__custom__") {
+              setPicker(null); setInput("/system "); setCursor(8);
+              setNotice("edit the prompt, Enter applies it · Shift+Enter newline · /system save <name> afterwards to keep it");
+            } else {
+              u.choose(u.picker, it);
+            }
+          } else {
+            setPicker({ ...u.picker, index: hitIdx });
+          }
+        } else if (u.showRecent) {
+          const boxLines = 3 + u.recentChats.length;
+          const statusRow = cursorRowRef.current > 0
+            ? Math.max(1, cursorRowRef.current - 1)
+            : Math.min(u.rows - 1, u.itemsCount + boxLines + noticeLines + composerLines + 1);
+          const boxBottomRow = statusRow - composerLines - noticeLines - 1;
+          const lastItemRow = boxBottomRow - 1;
+          const firstItemRow = lastItemRow - (u.recentChats.length - 1);
+          const hitIdx = mouseRow - firstItemRow;
+          if (hitIdx < 0 || hitIdx >= u.recentChats.length) continue;
+          const now = Date.now();
+          const prev = lastClickRef.current;
+          const isDouble = prev.target === "recent" && prev.index === hitIdx && (now - prev.at) <= 500;
+          lastClickRef.current = isDouble ? { target: "", index: -1, at: 0 } : { target: "recent", index: hitIdx, at: now };
+          if (isDouble) {
+            setRecentOpen(false);
+            u.choose({ kind: "history", items: [] }, { value: u.recentChats[hitIdx].id });
+          } else {
+            setRecentIdx(hitIdx);
+          }
+        }
+      }
+    };
+    stdin.on("data", onData);
+    return () => {
+      stdin.off("data", onData);
+      try { stdout.write("\x1b[?1000l\x1b[?1006l"); } catch {}
+    };
+  }, [mouseActive, stdin, stdout]);
+
+  useEffect(() => {
+    if (!mouseActive || !stdout?.isTTY) return;
+    const t = setTimeout(() => { try { stdout.write("\x1b[6n"); } catch {} }, 15);
+    return () => clearTimeout(t);
+  }, [mouseActive, picker?.kind, picker?.index, picker?.items.length, showRecent, recentChats.length, notice, rows, stdout]);
 
   // ---------- live region ----------
   const now = Date.now();
@@ -784,19 +925,34 @@ function App({ engine, initialItems, onExit, initialCompare = null, copySelect =
       ? h(
           Box,
           { flexDirection: "column", borderStyle: "round", borderColor: "yellow", paddingX: 1 },
-          h(Text, { bold: true }, picker.title + "  (↑/↓ Enter · Esc)"),
+          h(Text, { bold: true, wrap: "truncate" }, picker.title + "  (↑/↓ · double-click / Enter · Esc)"),
           ...picker.items.slice(Math.max(0, picker.index - 8), Math.max(0, picker.index - 8) + 16).map((it) =>
             h(
               Text,
               { key: it.label + it.value, color: it === picker.items[picker.index] ? "cyan" : undefined, wrap: "truncate" },
               (it === picker.items[picker.index] ? "❯ " : "  ") + (picker.kind === "compare" ? (picker.checked.includes(it.value) ? "☑ " : "☐ ") : "") + it.label,
             )),
-          picker.kind === "compare" ? h(Text, { color: "gray" }, `picked: ${picker.checked.join(" · ") || "(none — Enter takes the highlighted one)"}`) : null,
+          picker.kind === "compare" ? h(Text, { color: "gray", wrap: "truncate" }, `picked: ${picker.checked.join(" · ") || "(none — Enter takes the highlighted one)"}`) : null,
           picker.items[picker.index]?.full
             ? h(Box, { marginTop: 1, borderStyle: "single", borderTop: true, borderBottom: false, borderLeft: false, borderRight: false, borderColor: "gray" }, h(Text, { color: "gray" }, wrap(picker.items[picker.index].full, width - 6)))
             : null,
         )
-      : null,
+      : showRecent
+        ? h(
+            Box,
+            { flexDirection: "column", borderStyle: "round", borderColor: "gray", paddingX: 1 },
+            h(Text, { bold: true, color: "cyan", wrap: "truncate" }, "Recent chats  (double-click a row to resume · /history for all · or just start typing)"),
+            ...recentChats.map((c, i) =>
+              h(
+                Text,
+                { key: c.id, color: i === recentIdx ? "cyan" : undefined, wrap: "truncate" },
+                (i === recentIdx ? "❯ " : "  "),
+                h(Text, { color: i === recentIdx ? "cyan" : "yellow" }, c.id),
+                h(Text, { color: "gray" }, `  ${(c.updatedAt || "").replace("T", " ").slice(0, 16)}  `),
+                `${c.title}  (${c.count})`,
+              )),
+          )
+        : null,
     slashMenu.length
       ? h(
           Box,

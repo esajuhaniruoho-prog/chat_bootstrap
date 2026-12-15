@@ -105,10 +105,17 @@ await test("color output strips cleanly & latexToUnicode atoms parenthesize prop
 console.log("store, qol, runtime & mlx");
 await test("chat ids reject path traversal", () => assert.throws(() => store.loadChat("../x"), /invalid/));
 
-await test("cross-session prompt history (newest first, deduped)", () => {
+await test("cross-session prompt history, underscore IDs & macOS .command resume launcher", () => {
   const a = store.newChat();
+  assert.ok(!a.id.includes("-"), `expected underscore-only newId for double-click word selection: ${a.id}`);
   a.messages.push({ role: "user", text: "old q", timestamp: "2026-01-01T00:00:00Z" });
   store.saveChat(a);
+  if (process.platform === "darwin") {
+    const url = store.writeResumeLauncher(a.id);
+    assert.ok(url?.startsWith("file://") && url.endsWith(`resume-${a.id}.command`), `unexpected launcher URL: ${url}`);
+    const launcherFile = fileURLToPath(url);
+    assert.ok((fs.statSync(launcherFile).mode & 0o111) !== 0, "launcher must be executable");
+  }
   const b = store.newChat();
   b.messages.push(
     { role: "user", text: "new q", timestamp: "2026-01-02T00:00:00Z" },
@@ -531,6 +538,59 @@ await test("/fix files an issue report, displays incoming fix reply, and /restar
     await waitFor(() => strip(out2.out).includes("⚖ COMPARE auto → apple-fm mlx:Qwen4"));
   });
   assert.ok(strip(oRestored.out).includes("apple-fm mlx:Qwen4"));
+});
+
+await test("double-clicking recent chat row, /history row, or submitting bare session ID resumes chat", async () => {
+  const saved = store.listChats();
+  assert.ok(saved.length >= 2, "expected saved chats from earlier store test");
+  const targetId = saved[1].id;
+  const resumedIds = [];
+  const makeEng = () => mockEngine({
+    async resume(id) {
+      resumedIds.push(id);
+      this.chat = {
+        id,
+        title: "Resumed via double-click",
+        messages: [{ role: "user", text: "hello" }, { role: "assistant", model: "Mac: Qwen4", text: "RESUMED_BODY_OK" }],
+      };
+    },
+  });
+
+  // 1) Startup Recent chats panel: DSR cursor row + SGR mouse double-click on row index 1 (row 5 when 2 items -> cursor row 11)
+  const e1 = makeEng();
+  const o1 = await drive(e1, async ({ stdin, stdout }) => {
+    await waitFor(() => strip(stdout.out).includes("Recent chats"));
+    assert.ok(stdout.out.includes("\x1b[?1000h\x1b[?1006h"), "mouse reporting should activate on Recent chats");
+    const count = Math.min(5, saved.filter((c) => c.count > 0).length);
+    const cursorRow = 1 + (3 + count) + 3 + 1 + 1; // hdr(1) + box(3+count) + composer(3) + status(1) + trailing newline(1)
+    const item1Row = 4 + 1; // row 4 = item 0, row 5 = item 1
+    stdin.write(`\x1b[${cursorRow};1R`);
+    await sleep(15);
+    stdin.write(`\x1b[<0;10;${item1Row}M\x1b[<0;10;${item1Row}m`);
+    await sleep(30);
+    stdin.write(`\x1b[<0;10;${item1Row}M\x1b[<0;10;${item1Row}m`);
+    await waitFor(() => resumedIds.includes(targetId) && strip(stdout.out).includes("RESUMED_BODY_OK"));
+    // Once resumed, mouse reporting turns OFF so normal text selection works
+    await waitFor(() => stdout.out.lastIndexOf("\x1b[?1000l") > stdout.out.lastIndexOf("\x1b[?1000h"));
+  }, { columns: 100 });
+  assert.ok(strip(o1.out).includes("Resumed " + targetId));
+
+  // 2) /history picker double-click + bare session ID submit
+  const e2 = makeEng();
+  await drive(e2, async ({ type, stdin, stdout }) => {
+    await type(`${saved[0].id}\r`);
+    await waitFor(() => resumedIds.filter((x) => x === saved[0].id).length === 1);
+    await type("/history\r");
+    await waitFor(() => strip(stdout.out).includes("Resume chat — double-click row"));
+    stdin.write("\x1b[20;1R"); // statusRow = 19 -> boxBottomRow = 19 - 3 - 0 - 1 = 15 -> lastItemRow = 14
+    await sleep(15);
+    const visCount = Math.min(16, store.listChats().length);
+    const firstRow = 14 - (visCount - 1);
+    const rowForSecond = firstRow + 1;
+    stdin.write(`\x1b[<0;12;${rowForSecond}M\x1b[<0;12;${rowForSecond}M`);
+    await waitFor(() => resumedIds.length >= 3);
+  }, { columns: 100 });
+  assert.equal(resumedIds.at(-1), targetId);
 });
 
 await test("routeIfNew, scrubHosts & Mini-only pcc-brain never spawns locally off-Mini", async () => {

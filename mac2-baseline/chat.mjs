@@ -2,7 +2,7 @@
 // Terminal chat entrypoint: Ink TUI on a TTY; headless formatted Markdown when piped or --once.
 import readline from "node:readline";
 import { parseArgs, USAGE_COMMON } from "./lib/runtime.mjs";
-import { latestChatId, validId } from "./lib/chat-store.mjs";
+import { latestChatId, validId, writeResumeLauncher } from "./lib/chat-store.mjs";
 import { renderTerminalMarkdown } from "./lib/terminal-markdown.mjs";
 
 const USAGE = `Usage: node chat.mjs [options]
@@ -52,7 +52,11 @@ const md = (s) => renderTerminalMarkdown(s, { color, width: process.stdout.colum
 function resumeHint() {
   if (!engine.chat?.messages.length) return;
   const id = engine.chat.id;
-  console.log(`\nSession saved: ${id}\nResume this chat:   chat --resume ${id}\nResume latest chat: chat --resume`);
+  const url = writeResumeLauncher(id);
+  console.log(
+    `\nSession saved: ${id}\nResume this chat:   chat --resume ${id}\nResume latest chat: chat --resume`
+      + (url ? `\nCmd-double-click:   ${url}` : ""),
+  );
 }
 
 if (args.once) {
